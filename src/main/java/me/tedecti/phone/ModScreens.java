@@ -218,6 +218,10 @@ final class ModScreens {
         out.writeInt(post.comments());
         out.writeBoolean(entry.canDelete());
         text(out, entry.label());
+        PhoneMediaStore.Clip clip = post.clip();
+        out.writeLong(clip == null ? 0 : clip.id());
+        out.writeInt(clip == null ? 0 : clip.size());
+        out.writeInt(clip == null ? 0 : clip.millis());
     }
 
     private static void buttons(DataOutputStream out, List<Button> buttons) throws IOException {

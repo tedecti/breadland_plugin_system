@@ -132,7 +132,7 @@ public class PhoneSocial {
     public static boolean handles(String screen) {
         String name = screen.split("/")[0];
         return screen.equals(PhoneManager.LOCK) || SCREENS.contains(name) || PhoneMedia.SCREENS.contains(name)
-            || isPage(screen, CHATS) || isPage(screen, CONTACTS) || isPage(screen, CALLS) || isPage(screen, PhoneMedia.PHOTOS) || isPage(screen, PhoneMedia.BLOG);
+            || isPage(screen, CHATS) || isPage(screen, CONTACTS) || isPage(screen, CALLS) || isPage(screen, PhoneMedia.PHOTOS) || isPage(screen, PhoneMedia.BLOG) || isPage(screen, PhoneMedia.CLIPS);
     }
 
     private static boolean isPage(String screen, String base) {

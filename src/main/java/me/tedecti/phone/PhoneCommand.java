@@ -9,9 +9,9 @@ import org.bukkit.entity.Player;
 import java.util.List;
 import java.util.Locale;
 
-/** /phone give [player] | reload */
+/** /phone give [player] | video file [text] | reload */
 public class PhoneCommand implements TabExecutor {
-    private static final List<String> SUBCOMMANDS = List.of("give", "reload");
+    private static final List<String> SUBCOMMANDS = List.of("give", "video", "reload");
 
     private final PhoneManager phones;
 
@@ -30,6 +30,10 @@ public class PhoneCommand implements TabExecutor {
                 }
                 phones.give(target);
                 phones.sendMessage(sender, "given", "%player%", target.getName());
+            }
+            case "video" -> {
+                if (args.length < 2 || !(sender instanceof Player player)) phones.sendMessage(sender, "usage");
+                else phones.addClip(player, args[1], String.join(" ", List.of(args).subList(2, args.length)));
             }
             case "reload" -> {
                 phones.reload();

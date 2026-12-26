@@ -117,6 +117,12 @@ public class PhoneStore {
             "ALTER TABLE members ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0",
             "UPDATE members SET seen_id = read_id",
         },
+        {
+            // A video is a post of its own feed, with the same likes and comments. The files are apart, see PhoneClipStore
+            "CREATE TABLE clips (id INTEGER PRIMARY KEY, size INTEGER NOT NULL, millis INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL)",
+            "ALTER TABLE posts ADD COLUMN clip INTEGER",
+            "CREATE INDEX posts_clip ON posts (clip) WHERE clip IS NOT NULL",
+        },
     };
 
     private static final int KEPT_CALLS = 100;
@@ -127,11 +133,13 @@ public class PhoneStore {
     private final ExecutorService executor;
     private final PhoneMediaStore media = new PhoneMediaStore(this);
     private final PhoneMusicStore music;
+    private final PhoneClipStore clips;
     private Connection connection;
 
     public PhoneStore(File file, Logger logger) {
         this.logger = logger;
         this.music = new PhoneMusicStore(this, new File(file.getParentFile(), "music"));
+        this.clips = new PhoneClipStore(this, new File(file.getParentFile(), "video"));
         this.executor = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "breadland-phone-db"));
         try {
             file.getParentFile().mkdirs();
@@ -169,6 +177,10 @@ public class PhoneStore {
 
     PhoneMusicStore music() {
         return music;
+    }
+
+    PhoneClipStore clips() {
+        return clips;
     }
 
     public boolean isOpen() {

@@ -42,6 +42,8 @@ class PhoneModLink implements PluginMessageListener {
         void uploadPart(Player player, ModProtocol.UploadPart part);
 
         void uploadCancel(Player player);
+
+        void clipWant(Player player, long clip, int received);
     }
 
     private static final class Client {
@@ -55,6 +57,8 @@ class PhoneModLink implements PluginMessageListener {
         final ModViewer viewer = new ModViewer();
         // Photos the mod has already; it keeps them until it leaves
         final java.util.Set<Long> images = new java.util.HashSet<>();
+        /** The last video asked for. */
+        long clip;
         double taps = MAX_TAPS;
         long tappedAt;
     }
@@ -125,6 +129,10 @@ class PhoneModLink implements PluginMessageListener {
     /** A card over the game. @param seconds 0 to take it away */
     void notify(Player player, java.util.UUID head, int seconds, String title, String text) {
         if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.notify(head, seconds, title, text));
+    }
+
+    void sendClip(Player player, long id, int size, int from, byte[] part) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.clip(id, size, from, part));
     }
 
     // --- Music ---
@@ -206,6 +214,11 @@ class PhoneModLink implements PluginMessageListener {
         } else if (message instanceof ModProtocol.UploadPart part) {
             // Many in a row; only those that continue an allowed file are taken
             if (isReady(player)) taps.uploadPart(player, part);
+        } else if (message instanceof ModProtocol.ClipWant want) {
+            // Answers to parts are many, only a new video costs something
+            if (!isReady(player) || want.clip() != client.clip && isTooFast(client)) return;
+            client.clip = want.clip();
+            taps.clipWant(player, want.clip(), want.received());
         } else if (isReady(player) && !isTooFast(client)) {
             switch (message) {
                 case ModProtocol.Open open -> taps.open(player);

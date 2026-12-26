@@ -15,7 +15,7 @@ commands:
     permission: breadland.deathnote.create
   phone:
     description: Phone management
-    usage: /phone <give|reload> [player]
+    usage: /phone <give|video|reload> [player|file]
     permission: breadland.phone.admin
   role:
     description: Shows the role of a player

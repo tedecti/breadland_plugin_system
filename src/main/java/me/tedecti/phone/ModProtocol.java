@@ -12,14 +12,14 @@ import java.util.UUID;
  * byte with its length and UTF-8.
  */
 final class ModProtocol {
-    static final int VERSION = 6;
+    static final int VERSION = 7;
     static final String CONTROL = "breadland:phone";
     static final String VIDEO = "breadland:video";
     static final int MAX_JPEG = 30_000;
 
     static final byte SCREEN = 0x04;
-    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, FRAME = 0x10, ACK = 0x11;
-    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26;
+    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, CLIP = 0x0A, FRAME = 0x10, ACK = 0x11;
+    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26, CLIP_WANT = 0x27;
 
     /** From the mod. */
     sealed interface Message {}
@@ -45,6 +45,9 @@ final class ModProtocol {
     record UploadPart(int id, int from, byte[] part) implements Message {}
 
     record UploadCancel() implements Message {}
+
+    /** @param clip 0 to stop. @param received how much of the file the mod has: both the answer to a part and the place to begin from */
+    record ClipWant(long clip, int received) implements Message {}
 
     /** @param camera the order of {@link PhoneCalls.Camera}, the same in the mod */
     record Peer(UUID id, String name, boolean streams, boolean muted, int camera) {}
@@ -115,6 +118,11 @@ final class ModProtocol {
             .put((byte) seconds).put((byte) first.length).put(first).put((byte) second.length).put(second).array();
     }
 
+    /** A part of a video. @param size of the whole file */
+    static byte[] clip(long id, int size, int from, byte[] part) {
+        return ByteBuffer.allocate(17 + part.length).put(CLIP).putLong(id).putInt(size).putInt(from).put(part).array();
+    }
+
     static byte[] frame(Frame frame, UUID sender) {
         return ByteBuffer.allocate(33 + frame.jpeg.length).put(FRAME).putInt(frame.call).putLong(sender.getMostSignificantBits())
             .putLong(sender.getLeastSignificantBits()).putInt(frame.number).putLong(frame.capturedAt).put(frame.jpeg).array();
@@ -164,6 +172,7 @@ final class ModProtocol {
                     yield new UploadPart(id, from, part);
                 }
                 case UPLOAD_CANCEL -> new UploadCancel();
+                case CLIP_WANT -> new ClipWant(in.getLong(), in.getInt());
                 default -> null;
             };
         } catch (BufferUnderflowException e) {

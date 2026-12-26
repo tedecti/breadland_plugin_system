@@ -29,7 +29,8 @@ import java.util.UUID;
  *
  * <p>Screens: app/photos, photo/&lt;photo&gt;, deleting/&lt;photo&gt;, share/&lt;photo&gt; (choosing a chat), attach/&lt;chat&gt;
  * (choosing a photo), shot/&lt;chat&gt;/&lt;message&gt; (a photo from a chat), app/blog, post/&lt;post&gt;, dropping/&lt;post&gt;,
- * comments/&lt;post&gt;, newcomment/&lt;post&gt;, newpost/&lt;photo or 0&gt;, feed/&lt;place in the feed&gt;.</p>
+ * comments/&lt;post&gt;, newcomment/&lt;post&gt;, newpost/&lt;photo or 0&gt;, feed/&lt;place in the feed&gt;, app/clips,
+ * clips/&lt;place in the feed of videos&gt;.</p>
  *
  * <p>app/blog makes the feed anew (see PhoneFeed) and shows its first post; post/&lt;post&gt; shows the post in its place in
  * the feed if it is there.</p>
@@ -37,14 +38,16 @@ import java.util.UUID;
 class PhoneMedia {
     static final String PHOTOS = "app/photos";
     static final String BLOG = "app/blog";
-    static final Set<String> SCREENS = Set.of("photo", "deleting", "share", "attach", "shot", "post", "dropping", "comments", "newcomment", "newpost", "feed");
+    /** The video app: its posts have a clip, everything else is the same as in the blog. */
+    static final String CLIPS = "app/clips";
+    static final Set<String> SCREENS = Set.of("photo", "deleting", "share", "attach", "shot", "post", "dropping", "comments", "newcomment", "newpost", "feed", "clips");
     /** Few, because the photos go along with the packets of the game. */
     private static final int PHOTOS_ON_PAGE = 6;
 
     private final PhoneManager phones;
     private final PhoneSocial social;
     private final PhonePrinter printer;
-    private final PhoneFeed feed = new PhoneFeed();
+    private final PhoneFeed feed = new PhoneFeed(false), clips = new PhoneFeed(true);
     private int maxPhotos;
     private int maxPostLength;
     private int maxCommentLength;
@@ -66,12 +69,14 @@ class PhoneMedia {
         return switch (screen.split("/")[0]) {
             case "photo", "deleting", "share" -> PHOTOS;
             case "post", "dropping", "comments", "newcomment", "newpost", "feed" -> BLOG;
+            case "clips" -> CLIPS;
             default -> null;
         };
     }
 
     void forget(UUID player) {
         feed.forget(player);
+        clips.forget(player);
     }
 
     // --- Screens ---
@@ -79,14 +84,14 @@ class PhoneMedia {
     PhonePage page(PhoneStore db, Viewer viewer, String[] path, Notice notice) throws SQLException {
         int id = PhoneSocial.number(path, 1);
         return switch (path[0]) {
-            case "app" -> path[1].equals("photos") ? gallery(db, viewer, PhoneSocial.number(path, 2), notice) : startFeed(db, viewer);
+            case "app" -> path[1].equals("photos") ? gallery(db, viewer, PhoneSocial.number(path, 2), notice) : startFeed(db, viewer, path[1].equals("clips"));
             case "photo" -> photo(db, viewer, id, notice);
             case "deleting" -> db.media().getPhoto(viewer.id(), id) == null ? null : confirm("Удалить фото?", "Удалить", "erase/" + id, "photo/" + id);
             case "share" -> share(db, viewer, id);
             case "attach" -> attach(db, viewer, id, PhoneSocial.number(path, 2));
             case "shot" -> shot(db, viewer, id, PhoneSocial.number(path, 2), notice);
             case "post" -> post(db, viewer, id);
-            case "feed" -> feedPage(db, viewer, id);
+            case "feed", "clips" -> feedPage(db, viewer, path[0].equals("clips"), id);
             case "dropping" -> confirm("Удалить запись?", "Удалить", "drop/" + id, "post/" + id);
             case "comments" -> comments(db, viewer, id, PhoneSocial.number(path, 2));
             case "newcomment" -> new InputPage("Комментарий", notice.text(), "Текст", maxCommentLength, notice.input(), "Отправить", "comment/" + id, "comments/" + id);
@@ -146,9 +151,14 @@ class PhoneMedia {
             List.of(new Button("В галерею", "save/" + chat + "/" + message, false)), null, null);
     }
 
-    private PhonePage startFeed(PhoneStore db, Viewer viewer) throws SQLException {
-        feed.restart(db, viewer.id(), contacts(db, viewer));
-        return feedPage(db, viewer, 0);
+    private PhoneFeed feedOf(boolean videos) {
+        return videos ? clips : feed;
+    }
+
+    private PhonePage startFeed(PhoneStore db, Viewer viewer, boolean videos) throws SQLException {
+        if (videos && !phones.getClips().isEnabled()) return new ListPage(PhoneApp.CLIPS.getTitle(), PhoneManager.HOME, null, List.of(), "Приложение выключено", List.of(), null, null);
+        feedOf(videos).restart(db, viewer.id(), contacts(db, viewer));
+        return feedPage(db, viewer, videos, 0);
     }
 
     private static Set<UUID> contacts(PhoneStore db, Viewer viewer) throws SQLException {
@@ -156,7 +166,9 @@ class PhoneMedia {
     }
 
     /** A post at its place in the feed, with the posts around it. */
-    private PhonePage feedPage(PhoneStore db, Viewer viewer, int index) throws SQLException {
+    private PhonePage feedPage(PhoneStore db, Viewer viewer, boolean videos, int index) throws SQLException {
+        PhoneFeed feed = feedOf(videos);
+        String place = videos ? "clips/" : "feed/";
         Set<UUID> contacts = contacts(db, viewer);
         index = Math.max(0, index);
         Post post = null;
@@ -164,6 +176,7 @@ class PhoneMedia {
         while (post == null) {
             Long id = feed.at(db, viewer.id(), contacts, index);
             if (id == null) {
+                if (index <= 0 && videos) return new ListPage(PhoneApp.CLIPS.getTitle(), PhoneManager.HOME, null, List.of(), "Видео пока нет", List.of(), null, null);
                 if (index <= 0) return new ListPage("Блог", PhoneManager.HOME, "newpost/0", List.of(), "Записей пока нет", List.of(), null, null);
                 index = Math.min(index, feed.size(viewer.id())) - 1;
                 continue;
@@ -172,13 +185,13 @@ class PhoneMedia {
             if (post == null) feed.remove(viewer.id(), id);
         }
         db.media().markSeen(viewer.id(), post.id());
-        Entry previous = index > 0 ? neighbour(db, viewer, contacts, index - 1) : null;
-        Entry next = neighbour(db, viewer, contacts, index + 1);
-        return new PostPage(entry(viewer, post), previous, next, index > 0 ? "feed/" + (index - 1) : "refresh",
-            next == null ? null : "feed/" + (index + 1));
+        Entry previous = index > 0 ? neighbour(db, viewer, feed, contacts, index - 1) : null;
+        Entry next = neighbour(db, viewer, feed, contacts, index + 1);
+        return new PostPage(entry(viewer, post), previous, next, index > 0 ? place + (index - 1) : videos ? "refreshclips" : "refresh",
+            next == null ? null : place + (index + 1));
     }
 
-    private Entry neighbour(PhoneStore db, Viewer viewer, Set<UUID> contacts, int index) throws SQLException {
+    private Entry neighbour(PhoneStore db, Viewer viewer, PhoneFeed feed, Set<UUID> contacts, int index) throws SQLException {
         while (true) {
             Long id = feed.at(db, viewer.id(), contacts, index);
             if (id == null) return null;
@@ -190,15 +203,16 @@ class PhoneMedia {
 
     private Entry entry(Viewer viewer, Post post) {
         return new Entry(post, phones.getTime().shortTime(post.at()), viewer.moderator() || post.author().equals(viewer.id()),
-            feed.label(viewer.id(), post.id()));
+            feedOf(post.clip() != null).label(viewer.id(), post.id()));
     }
 
     /** A post from a link, or the one the player has come back to from its comments. */
     private PhonePage post(PhoneStore db, Viewer viewer, int id) throws SQLException {
-        int index = feed.indexOf(viewer.id(), id);
-        if (index >= 0) return feedPage(db, viewer, index);
         Post post = db.media().getPost(viewer.id(), id);
-        return post == null ? null : new PostPage(entry(viewer, post), null, null, null, BLOG);
+        if (post == null) return null;
+        boolean videos = post.clip() != null;
+        int index = feedOf(videos).indexOf(viewer.id(), id);
+        return index >= 0 ? feedPage(db, viewer, videos, index) : new PostPage(entry(viewer, post), null, null, null, videos ? CLIPS : BLOG);
     }
 
     private PhonePage comments(PhoneStore db, Viewer viewer, int id, int pages) throws SQLException {
@@ -238,11 +252,13 @@ class PhoneMedia {
             case "drop" -> {
                 boolean moderator = PhoneSocial.isModerator(player);
                 social.act(player, db -> {
-                    int index = feed.indexOf(self, id);
-                    if (!db.media().deletePost(self, moderator, id)) return -1;
-                    feed.remove(self, id);
-                    return index;
-                }, index -> phones.show(player, index < 0 ? BLOG : "feed/" + index));
+                    Post post = db.media().getPost(self, id);
+                    boolean videos = post != null && post.clip() != null;
+                    int index = feedOf(videos).indexOf(self, id);
+                    if (!db.media().deletePost(self, moderator, id)) return BLOG;
+                    feedOf(videos).remove(self, id);
+                    return index < 0 ? videos ? CLIPS : BLOG : (videos ? "clips/" : "feed/") + index;
+                }, screen -> phones.show(player, screen));
             }
             case "like" -> {
                 // The same screen again, with the heart changed
@@ -250,9 +266,11 @@ class PhoneMedia {
                 social.act(player, db -> {
                     db.media().toggleLike(self, id);
                     return true;
-                }, done -> phones.show(player, screen != null && (screen.startsWith("feed/") || screen.equals(BLOG)) ? screen.replace(BLOG, "feed/0") : "post/" + id));
+                }, done -> phones.show(player, screen != null && (screen.startsWith("feed/") || screen.startsWith("clips/") || screen.equals(BLOG) || screen.equals(CLIPS))
+                    ? screen.replace(BLOG, "feed/0").replace(CLIPS, "clips/0") : "post/" + id));
             }
             case "refresh" -> phones.show(player, BLOG);
+            case "refreshclips" -> phones.show(player, CLIPS);
             case "comment" -> comment(player, id, input);
             default -> {
                 return false;
@@ -297,7 +315,7 @@ class PhoneMedia {
         social.act(player, db -> db.media().addComment(self, post, text), found -> {
             phones.show(player, found == null ? BLOG : "comments/" + post);
             Player author = found == null || found.author().equals(self) ? null : player.getServer().getPlayer(found.author());
-            if (author != null && phones.canNotify(author)) phones.notifyMessage(author, self, name + " (блог)", text);
+            if (author != null && phones.canNotify(author)) phones.notifyMessage(author, self, name + (found.clip() != null ? " (видео)" : " (блог)"), text);
         });
     }
 

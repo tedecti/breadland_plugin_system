@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * The endless feed of the blog: an order of posts made for each reader, which grows while it is read.
+ * The endless feed of the blog or of the video app: an order of posts made for each reader, which grows while it is read.
  *
  * <p>When the blog is opened, the posts of the last weeks are ranked: fresh and much liked or discussed ones first,
  * those of contacts and of authors the reader likes and comments on go up. What the reader has seen comes after the rest.
@@ -57,6 +57,12 @@ final class PhoneFeed {
     }
 
     private final Map<UUID, Feed> feeds = new ConcurrentHashMap<>();
+    private final boolean clips;
+
+    /** @param clips the feed of the video app, otherwise of the blog */
+    PhoneFeed(boolean clips) {
+        this.clips = clips;
+    }
 
     void forget(UUID reader) {
         feeds.remove(reader);
@@ -120,9 +126,9 @@ final class PhoneFeed {
 
     private record Scored(Post post, double score, boolean seen, String label) {}
 
-    private static void rank(PhoneStore db, UUID reader, Set<UUID> contacts, Feed feed) throws SQLException {
+    private void rank(PhoneStore db, UUID reader, Set<UUID> contacts, Feed feed) throws SQLException {
         long now = System.currentTimeMillis(), since = now - RANKED_DAYS * DAY;
-        List<Post> posts = db.media().getPostsSince(reader, since, RANKED_POSTS);
+        List<Post> posts = db.media().getPostsSince(reader, clips, since, RANKED_POSTS);
         Taste taste = db.media().getTaste(reader, since);
         List<Scored> scored = new ArrayList<>();
         for (Post post : posts) {
@@ -178,11 +184,11 @@ final class PhoneFeed {
     // --- Growing ---
 
     /** @return whether anything has been added */
-    private static boolean grow(PhoneStore db, UUID reader, Feed feed, int index) throws SQLException {
+    private boolean grow(PhoneStore db, UUID reader, Feed feed, int index) throws SQLException {
         if (feed.posts.size() >= MAX_LENGTH) return false;
         int before = feed.posts.size();
         // Written while the feed was read: right after the current post
-        List<Post> newer = db.media().getPostsAfter(reader, feed.newest, PAGE);
+        List<Post> newer = db.media().getPostsAfter(reader, clips, feed.newest, PAGE);
         int at = Math.clamp(index + 1, 0, feed.posts.size());
         for (Post post : newer.reversed()) {
             feed.add(at, post.id(), reader.equals(post.author()) ? YOURS : NEW);
@@ -191,7 +197,7 @@ final class PhoneFeed {
         if (feed.posts.size() > before) return true;
         // Then older and older, the unseen first on each page
         while (!feed.olderDone && feed.posts.size() == before) {
-            List<Post> older = db.media().getPostsBefore(reader, feed.oldest, PAGE);
+            List<Post> older = db.media().getPostsBefore(reader, clips, feed.oldest, PAGE);
             if (older.size() < PAGE) feed.olderDone = true;
             List<Post> seen = new ArrayList<>();
             for (Post post : older) {

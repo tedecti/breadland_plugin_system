@@ -53,6 +53,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     private final PhoneCalls calls;
     private final PhoneModLink mod;
     private final PhoneMusic music;
+    private final PhoneClips clips;
     private final Map<UUID, Integer> unread = new HashMap<>();
     private final BukkitTask secondTask;
     private final BukkitTask callTask;
@@ -68,9 +69,13 @@ public class PhoneManager implements PhoneModLink.Taps {
         VoiceChatBridge voice = loadVoice();
         this.calls = new PhoneCalls(plugin, this, store, voice);
         this.music = new PhoneMusic(plugin, this, social, voice);
+        this.clips = new PhoneClips(plugin, this, social);
         this.mod = new PhoneModLink(plugin, calls, this);
         load();
-        this.callTask = plugin.getServer().getScheduler().runTaskTimer(plugin, calls::tick, 1L, 1L);
+        this.callTask = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
+            calls.tick();
+            clips.tick();
+        }, 1L, 1L);
         this.secondTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tickSecond, 20L, 20L);
     }
 
@@ -102,6 +107,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         mod.load(config);
         calls.load(config);
         music.load(config);
+        clips.load(config);
         printer.setNeedsMap(config.getBoolean("camera.print-needs-map"));
         photoCooldownMillis = Math.max(0, config.getLong("camera.cooldown-seconds")) * 1000;
     }
@@ -132,6 +138,10 @@ public class PhoneManager implements PhoneModLink.Taps {
         return music;
     }
 
+    PhoneClips getClips() {
+        return clips;
+    }
+
     PhonePrinter getPrinter() {
         return printer;
     }
@@ -160,6 +170,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     public void onQuit(Player player) {
         calls.leave(player);
         music.onQuit(player);
+        clips.forget(player.getUniqueId());
         mod.onQuit(player);
         sessions.remove(player.getUniqueId());
         unlocked.remove(player.getUniqueId());
@@ -345,6 +356,16 @@ public class PhoneManager implements PhoneModLink.Taps {
     @Override
     public void uploadCancel(Player player) {
         music.cancelUpload(player);
+    }
+
+    @Override
+    public void clipWant(Player player, long clip, int received) {
+        clips.want(player, clip, received);
+    }
+
+    /** What an administrator has put in the folder for imports. */
+    void addClip(Player author, String name, String text) {
+        clips.addFromFolder(author, name, PhoneSocial.clean(text, 200), answer -> author.sendMessage(answer));
     }
 
     private void lookChanged(Player player, Session session) {
