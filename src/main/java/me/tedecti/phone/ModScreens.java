@@ -3,6 +3,7 @@ package me.tedecti.phone;
 import me.tedecti.phone.PhonePage.Button;
 import me.tedecti.phone.PhonePage.CameraPage;
 import me.tedecti.phone.PhonePage.ChatPage;
+import me.tedecti.phone.PhonePage.ClipUploadPage;
 import me.tedecti.phone.PhonePage.GridPage;
 import me.tedecti.phone.PhonePage.HomePage;
 import me.tedecti.phone.PhonePage.InputPage;
@@ -175,6 +176,17 @@ final class ModScreens {
                         text(out, song.play());
                         text(out, song.delete());
                     }
+                }
+                case ClipUploadPage upload -> {
+                    out.writeByte(13);
+                    text(out, upload.refusal());
+                    text(out, upload.back());
+                    text(out, upload.note());
+                    out.writeShort(upload.left());
+                    out.writeInt(upload.maxBytes());
+                    out.writeShort(upload.maxSeconds());
+                    out.writeShort(upload.maxHeight());
+                    out.writeShort(upload.maxLength());
                 }
                 case UploadPage upload -> {
                     out.writeByte(12);

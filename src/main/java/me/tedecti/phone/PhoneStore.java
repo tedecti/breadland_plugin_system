@@ -122,6 +122,9 @@ public class PhoneStore {
             "CREATE TABLE clips (id INTEGER PRIMARY KEY, size INTEGER NOT NULL, millis INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL)",
             "ALTER TABLE posts ADD COLUMN clip INTEGER",
             "CREATE INDEX posts_clip ON posts (clip) WHERE clip IS NOT NULL",
+            // Apart from the clips: a deleted one still counts for its day
+            "CREATE TABLE clip_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, uploaded_at INTEGER NOT NULL)",
+            "CREATE INDEX clip_uploads_owner ON clip_uploads (owner, uploaded_at)",
         },
     };
 

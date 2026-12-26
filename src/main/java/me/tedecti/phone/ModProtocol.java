@@ -39,8 +39,11 @@ final class ModProtocol {
 
     record Photo(byte[] jpeg) implements Message {}
 
-    /** A file for B.Music. @param id made up by the mod, the same in all messages about this file */
-    record UploadBegin(int id, int size, String name) implements Message {}
+    /** What a file is for. */
+    static final int MUSIC_FILE = 0, CLIP_FILE = 1;
+
+    /** @param id made up by the mod, the same in all messages about this file. @param name of the track, or the text under the video */
+    record UploadBegin(int kind, int id, int size, String name) implements Message {}
 
     record UploadPart(int id, int from, byte[] part) implements Message {}
 
@@ -164,7 +167,7 @@ final class ModProtocol {
                     in.get(jpeg);
                     yield new Photo(jpeg);
                 }
-                case UPLOAD_BEGIN -> new UploadBegin(in.getInt(), in.getInt(), longText(in));
+                case UPLOAD_BEGIN -> new UploadBegin(in.get(), in.getInt(), in.getInt(), longText(in));
                 case UPLOAD_PART -> {
                     int id = in.getInt(), from = in.getInt();
                     byte[] part = new byte[in.remaining()];

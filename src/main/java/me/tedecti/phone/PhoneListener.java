@@ -79,6 +79,7 @@ public class PhoneListener implements Listener {
     @EventHandler
     public void onRoleChange(RoleChangeEvent event) {
         phones.getMusic().onRoleChange(event.getPlayer());
+        phones.getClips().onRoleChange(event.getPlayer());
     }
 
     @EventHandler

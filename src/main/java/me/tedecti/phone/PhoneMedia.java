@@ -176,7 +176,7 @@ class PhoneMedia {
         while (post == null) {
             Long id = feed.at(db, viewer.id(), contacts, index);
             if (id == null) {
-                if (index <= 0 && videos) return new ListPage(PhoneApp.CLIPS.getTitle(), PhoneManager.HOME, null, List.of(), "Видео пока нет", List.of(), null, null);
+                if (index <= 0 && videos) return new ListPage(PhoneApp.CLIPS.getTitle(), PhoneManager.HOME, PhoneClips.NEW, List.of(), "Видео пока нет", List.of(), null, null);
                 if (index <= 0) return new ListPage("Блог", PhoneManager.HOME, "newpost/0", List.of(), "Записей пока нет", List.of(), null, null);
                 index = Math.min(index, feed.size(viewer.id())) - 1;
                 continue;
@@ -317,6 +317,11 @@ class PhoneMedia {
             Player author = found == null || found.author().equals(self) ? null : player.getServer().getPlayer(found.author());
             if (author != null && phones.canNotify(author)) phones.notifyMessage(author, self, name + (found.clip() != null ? " (видео)" : " (блог)"), text);
         });
+    }
+
+    /** The author sees a new video at once. */
+    void putFirstClip(UUID author, long post) {
+        clips.putFirst(author, post);
     }
 
     /** A photo taken by the mod. Its size has been checked already. */

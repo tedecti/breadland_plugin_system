@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -36,6 +37,20 @@ class PhoneClipStore {
             throw new SQLException("Could not save clip " + id, e);
         }
         return id;
+    }
+
+    /** Videos of one author. @param today how many were uploaded since the given moment, the deleted ones too */
+    record Count(int all, int today) {}
+
+    Count count(UUID owner, long since) throws SQLException {
+        return new Count(store.first(row -> row.getInt(1), "SELECT COUNT(*) FROM posts WHERE author = ? AND clip IS NOT NULL", owner),
+            store.first(row -> row.getInt(1), "SELECT COUNT(*) FROM clip_uploads WHERE owner = ? AND uploaded_at >= ?", owner, since));
+    }
+
+    void countUpload(UUID owner, long now) throws SQLException {
+        store.update("INSERT INTO clip_uploads (owner, uploaded_at) VALUES (?, ?)", owner, now);
+        // Only today matters, two days are enough for any time zone
+        store.update("DELETE FROM clip_uploads WHERE uploaded_at < ?", now - 172_800_000L);
     }
 
     /** Of all the clips together, in bytes. */

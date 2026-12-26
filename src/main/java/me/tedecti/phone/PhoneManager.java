@@ -240,6 +240,8 @@ public class PhoneManager implements PhoneModLink.Taps {
             else send(player, screen, true, page);
         } else if (PhoneMusic.handles(screen)) {
             music.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
+        } else if (PhoneClips.NEW.equals(screen)) {
+            clips.open(player, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
         } else if (PhoneSocial.handles(screen)) {
             // The player may have gone to another screen while this one was loading
             social.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
@@ -329,7 +331,7 @@ public class PhoneManager implements PhoneModLink.Taps {
             }
             default -> {
                 if (!calls.click(player, path) && !music.click(player, path) && !social.click(player, path, input)
-                    && (PhoneSocial.handles(path) || PhoneMusic.handles(path))) show(player, path);
+                    && (PhoneSocial.handles(path) || PhoneMusic.handles(path) || PhoneClips.NEW.equals(path))) show(player, path);
             }
         }
     }
@@ -345,17 +347,21 @@ public class PhoneManager implements PhoneModLink.Taps {
 
     @Override
     public void upload(Player player, ModProtocol.UploadBegin upload) {
-        music.beginUpload(player, upload.id(), upload.size(), upload.name());
+        if (upload.kind() == ModProtocol.CLIP_FILE) clips.beginUpload(player, upload.id(), upload.size(), upload.name());
+        else if (upload.kind() == ModProtocol.MUSIC_FILE) music.beginUpload(player, upload.id(), upload.size(), upload.name());
     }
 
     @Override
     public void uploadPart(Player player, ModProtocol.UploadPart part) {
+        // Whichever of them waits for a file with this number
         music.addToUpload(player, part.id(), part.from(), part.part());
+        clips.addToUpload(player, part.id(), part.from(), part.part());
     }
 
     @Override
     public void uploadCancel(Player player) {
         music.cancelUpload(player);
+        clips.cancelUpload(player);
     }
 
     @Override
@@ -376,6 +382,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     /** Whoever has put the phone in a pocket or given it away does not use it any more. */
     private void tickSecond() {
         music.tickSecond();
+        clips.tickSecond();
         unlocked.keySet().removeIf(id -> {
             Player player = plugin.getServer().getPlayer(id);
             return player == null || !item.isHolding(player);

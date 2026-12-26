@@ -105,6 +105,15 @@ public sealed interface PhonePage {
     /** Choosing a file for B.Music: the mod shows the files of the player. @param left how many more can be added today */
     record UploadPage(String title, String back, String note, int left, int maxBytes, int maxSeconds) implements PhonePage {}
 
+    /**
+     * Uploading a video: the mod shows the files of the player, cuts and packs the chosen one, and sends it.
+     *
+     * @param refusal   why this player cannot upload; null if they can
+     * @param left      how many more can be added today
+     * @param maxLength of the text under the video
+     */
+    record ClipUploadPage(String refusal, String back, String note, int left, int maxBytes, int maxSeconds, int maxHeight, int maxLength) implements PhonePage {}
+
     /** @param text what is wrong, usually. @param submit what to do with a typed text */
     record InputPage(String title, String text, String label, int maxLength, String initial, String submitLabel, String submit, String back)
         implements PhonePage {}

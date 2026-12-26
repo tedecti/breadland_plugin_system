@@ -44,6 +44,9 @@ permissions:
   breadland.phone.music:
     description: Allows using B.Music on the phone without a role
     default: op
+  breadland.phone.clips:
+    description: Allows uploading videos on the phone without a role
+    default: op
   breadland.role.admin:
     description: Allows seeing roles of other players and reloading roles.yml
     default: op
