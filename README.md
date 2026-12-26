@@ -81,11 +81,11 @@
 
 ### TikTok
 
-Лента вертикальных видео до 30 секунд: смотрят, лайкают и комментируют все. Звук слышит только зритель. Загрузки из телефона пока нет, видео добавляет администратор:
+Лента видео до 30 секунд: смотрят, лайкают и комментируют все. Вертикальное видео занимает весь экран телефона, квадратное и горизонтальное показывается целиком, с тёмными полями. Звук слышит только зритель. Загрузки из телефона пока нет, видео добавляет администратор:
 
 1. Подготовьте два файла (нужен ffmpeg):
    ```bash
-   ffmpeg -t 30 -i исходник.mp4 -an -vf "scale=480:854:force_original_aspect_ratio=increase,crop=480:854,fps=30" -c:v libx264 -profile:v baseline -pix_fmt yuv420p -crf 28 -g 60 -map_metadata -1 имя.mp4
+   ffmpeg -t 30 -i исходник.mp4 -an -vf "scale=480:854:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=30" -c:v libx264 -profile:v baseline -pix_fmt yuv420p -crf 28 -g 60 -map_metadata -1 имя.mp4
    ffmpeg -t 30 -i исходник.mp4 -vn -c:a libvorbis -ac 2 -b:a 80k -map_metadata -1 имя.ogg
    ```
 2. Положите их в `plugins/BreadlandPlugin/video/import/`.

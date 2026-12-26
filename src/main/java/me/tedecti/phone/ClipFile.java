@@ -90,8 +90,10 @@ final class ClipFile {
             throw new BadClip(e.getMessage());
         }
         if (track.tracks != 1 || !track.picture) throw new BadClip("Нужен MP4 с одной дорожкой H.264");
-        if (track.height > maxHeight || track.width > maxHeight * 9 / 16 + 16 || track.width < 64 || track.height < 64 || track.width > track.height) {
-            throw new BadClip("Нужно вертикальное видео не выше " + maxHeight + " пикселей");
+        // Any shape: what is not upright is shown with empty edges
+        int maxWidth = (maxHeight * 9 / 16 + 15) / 16 * 16;
+        if (track.height > maxHeight || track.width > maxWidth || track.width < 64 || track.height < 64) {
+            throw new BadClip("Видео должно помещаться в " + maxWidth + "x" + maxHeight);
         }
         if (track.seconds <= 0 || track.seconds > maxSeconds + 0.5) throw new BadClip("Видео длиннее " + maxSeconds + " сек");
         if (track.samples < 1 || track.samples / track.seconds > MAX_FPS) throw new BadClip("Больше 30 кадров в секунду");
