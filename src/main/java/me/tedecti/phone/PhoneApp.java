@@ -9,6 +9,7 @@ public enum PhoneApp {
     PHOTOS("photos", "Фото", true),
     SETTINGS("settings", "Настройки", true),
     BLOG("blog", "Блог", true),
+    MUSIC("music", "Б.Музыка", true),
     NOTES("notes", "Заметки", false),
     CALCULATOR("calculator", "Кальк.", false),
     GAMES("games", "Игры", false);

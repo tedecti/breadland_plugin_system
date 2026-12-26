@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'me.tedecti'
-version = '3.0'
+version = '3.1'
 
 repositories {
     mavenCentral()
@@ -35,8 +35,16 @@ ext.supportedApis = [
 // Optional on the server: voices in phone calls
 ext.voicechatApi = "de.maxhenkel.voicechat:voicechat-api:2.6.27"
 
+// Reads MP3 for B.Music. Goes into the jar of the plugin (LGPL 2.1, unchanged)
+ext.mp3Library = "javazoom:jlayer:1.0.1"
+configurations {
+    bundled { transitive = false }
+}
+
 dependencies {
     compileOnly(voicechatApi)
+    compileOnly(mp3Library) { transitive = false }
+    bundled(mp3Library)
     compileOnly(supportedApis['Paper'])
 }
 
@@ -70,6 +78,12 @@ processResources {
     filteringCharset 'UTF-8'
     filesMatching('plugin.yml') {
         expand props
+    }
+}
+
+jar {
+    from({ configurations.bundled.collect { zipTree(it) } }) {
+        exclude 'META-INF/**'
     }
 }
 

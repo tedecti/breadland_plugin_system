@@ -6,11 +6,15 @@ import de.maxhenkel.voicechat.api.ServerPlayer;
 import de.maxhenkel.voicechat.api.VoicechatConnection;
 import de.maxhenkel.voicechat.api.VoicechatPlugin;
 import de.maxhenkel.voicechat.api.VoicechatServerApi;
+import de.maxhenkel.voicechat.api.audiochannel.EntityAudioChannel;
 import de.maxhenkel.voicechat.api.audiochannel.StaticAudioChannel;
 import de.maxhenkel.voicechat.api.events.EventRegistration;
 import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
 import de.maxhenkel.voicechat.api.events.VoicechatServerStartedEvent;
+import de.maxhenkel.voicechat.api.opus.OpusEncoder;
+import de.maxhenkel.voicechat.api.opus.OpusEncoderMode;
 import org.bukkit.Server;
+import org.bukkit.entity.Player;
 
 import java.util.Map;
 import java.util.Set;
@@ -19,9 +23,12 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Voice through Simple Voice Chat: what one caller says is also played to the others, wherever they are.
- * People standing nearby hear the caller as usual. Only created when the voicechat plugin is on the server.
+ * People standing nearby hear the caller as usual. Music comes from the player it belongs to. Only created when the voicechat plugin is on the server.
  */
-public class VoiceChatBridge implements VoicechatPlugin, CallVoice {
+public class VoiceChatBridge implements VoicechatPlugin, CallVoice, MusicSpeaker {
+    /** In the volume settings of the voice chat: everybody can make music quieter or turn it off for themselves. */
+    private static final String MUSIC = "b_music";
+
     private record Pair(UUID speaker, UUID listener) {}
 
     private volatile VoicechatServerApi api;
@@ -29,7 +36,7 @@ public class VoiceChatBridge implements VoicechatPlugin, CallVoice {
     private final Map<Pair, StaticAudioChannel> channels = new ConcurrentHashMap<>();
 
     /** @return null if the voicechat plugin is there but does not offer its service */
-    public static CallVoice register(Server server) {
+    public static VoiceChatBridge register(Server server) {
         BukkitVoicechatService service = server.getServicesManager().load(BukkitVoicechatService.class);
         if (service == null) return null;
         VoiceChatBridge bridge = new VoiceChatBridge();
@@ -44,7 +51,11 @@ public class VoiceChatBridge implements VoicechatPlugin, CallVoice {
 
     @Override
     public void registerEvents(EventRegistration registration) {
-        registration.registerEvent(VoicechatServerStartedEvent.class, event -> api = event.getVoicechat());
+        registration.registerEvent(VoicechatServerStartedEvent.class, event -> {
+            VoicechatServerApi server = event.getVoicechat();
+            server.registerVolumeCategory(server.volumeCategoryBuilder().setId(MUSIC).setName("Б.Музыка").setDescription("Музыка из телефонов игроков").build());
+            api = server;
+        });
         registration.registerEvent(MicrophonePacketEvent.class, this::onMicrophone);
     }
 
@@ -59,6 +70,60 @@ public class VoiceChatBridge implements VoicechatPlugin, CallVoice {
         VoicechatServerApi server = api;
         VoicechatConnection connection = server == null ? null : server.getConnectionOf(player);
         return connection != null && connection.isConnected() && !connection.isDisabled();
+    }
+
+    // --- Music ---
+
+    private record Channel(VoicechatServerApi server, EntityAudioChannel channel) implements Source {
+        @Override
+        public void send(byte[] packet) {
+            channel.send(packet);
+        }
+
+        @Override
+        public void flush() {
+            channel.flush();
+        }
+
+        @Override
+        public void follow(Player player, Set<UUID> hiddenFrom) {
+            channel.updateEntity(server.fromEntity(player));
+            channel.setFilter(listener -> !hiddenFrom.contains(listener.getUuid()));
+        }
+    }
+
+    private record Packer(OpusEncoder encoder) implements Encoder {
+        @Override
+        public byte[] encode(short[] samples) {
+            return encoder.encode(samples);
+        }
+
+        @Override
+        public void close() {
+            encoder.close();
+        }
+    }
+
+    @Override
+    public boolean isReady() {
+        return api != null;
+    }
+
+    @Override
+    public Encoder createEncoder() {
+        VoicechatServerApi server = api;
+        OpusEncoder encoder = server == null ? null : server.createEncoder(OpusEncoderMode.AUDIO);
+        return encoder == null ? null : new Packer(encoder);
+    }
+
+    @Override
+    public Source createSource(Player player, float distance) {
+        VoicechatServerApi server = api;
+        EntityAudioChannel channel = server == null ? null : server.createEntityAudioChannel(UUID.randomUUID(), server.fromEntity(player));
+        if (channel == null) return null;
+        channel.setCategory(MUSIC);
+        channel.setDistance(distance);
+        return new Channel(server, channel);
     }
 
     /** Comes from the voice chat's own thread about fifty times a second for everyone who is speaking. */

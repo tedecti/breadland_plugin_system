@@ -148,6 +148,7 @@ supportedApis.each { String apiName, String coordinates ->
     def configuration = configurations.create("serverApi${apiName}")
     dependencies.add(configuration.name, coordinates)
     dependencies.add(configuration.name, voicechatApi)
+    dependencies.add(configuration.name, mp3Library)
 
     def compileTask = tasks.register("compileAgainst${apiName}", JavaCompile) {
         group = 'verification'

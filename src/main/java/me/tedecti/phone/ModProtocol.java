@@ -12,14 +12,14 @@ import java.util.UUID;
  * byte with its length and UTF-8.
  */
 final class ModProtocol {
-    static final int VERSION = 4;
+    static final int VERSION = 5;
     static final String CONTROL = "breadland:phone";
     static final String VIDEO = "breadland:video";
     static final int MAX_JPEG = 30_000;
 
     static final byte SCREEN = 0x04;
-    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, FRAME = 0x10, ACK = 0x11;
-    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23;
+    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, FRAME = 0x10, ACK = 0x11;
+    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26;
 
     /** From the mod. */
     sealed interface Message {}
@@ -38,6 +38,13 @@ final class ModProtocol {
     record Click(String path, String input) implements Message {}
 
     record Photo(byte[] jpeg) implements Message {}
+
+    /** A file for B.Music. @param id made up by the mod, the same in all messages about this file */
+    record UploadBegin(int id, int size, String name) implements Message {}
+
+    record UploadPart(int id, int from, byte[] part) implements Message {}
+
+    record UploadCancel() implements Message {}
 
     /** @param camera the order of {@link PhoneCalls.Camera}, the same in the mod */
     record Peer(UUID id, String name, boolean streams, boolean muted, int camera) {}
@@ -83,6 +90,18 @@ final class ModProtocol {
         return ByteBuffer.allocate(9 + file.length).put(IMAGE).putLong(id).put(file).array();
     }
 
+    /** What B.Music plays from this player. @param track 0 for nothing */
+    static byte[] music(long track, boolean playing, int millis, int seconds, String title) {
+        byte[] text = text(title);
+        return ByteBuffer.allocate(19 + text.length).put(MUSIC).putLong(track).put((byte) (playing ? 1 : 0)).putInt(millis).putInt(seconds)
+            .put((byte) text.length).put(text).array();
+    }
+
+    /** @param received how much of the file is here, -1 if it is not needed any more */
+    static byte[] upload(int id, int received) {
+        return ByteBuffer.allocate(9).put(UPLOAD).putInt(id).putInt(received).array();
+    }
+
     static byte[] frame(Frame frame, UUID sender) {
         return ByteBuffer.allocate(33 + frame.jpeg.length).put(FRAME).putInt(frame.call).putLong(sender.getMostSignificantBits())
             .putLong(sender.getLeastSignificantBits()).putInt(frame.number).putLong(frame.capturedAt).put(frame.jpeg).array();
@@ -124,6 +143,14 @@ final class ModProtocol {
                     in.get(jpeg);
                     yield new Photo(jpeg);
                 }
+                case UPLOAD_BEGIN -> new UploadBegin(in.getInt(), in.getInt(), longText(in));
+                case UPLOAD_PART -> {
+                    int id = in.getInt(), from = in.getInt();
+                    byte[] part = new byte[in.remaining()];
+                    in.get(part);
+                    yield new UploadPart(id, from, part);
+                }
+                case UPLOAD_CANCEL -> new UploadCancel();
                 default -> null;
             };
         } catch (BufferUnderflowException e) {

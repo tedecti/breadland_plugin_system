@@ -9,12 +9,15 @@ import me.tedecti.phone.PhonePage.InputPage;
 import me.tedecti.phone.PhonePage.Line;
 import me.tedecti.phone.PhonePage.ListPage;
 import me.tedecti.phone.PhonePage.LockPage;
+import me.tedecti.phone.PhonePage.MusicPage;
 import me.tedecti.phone.PhonePage.PhotoPage;
 import me.tedecti.phone.PhonePage.PostPage;
 import me.tedecti.phone.PhonePage.Row;
 import me.tedecti.phone.PhonePage.SettingsPage;
+import me.tedecti.phone.PhonePage.Song;
 import me.tedecti.phone.PhonePage.SoonPage;
 import me.tedecti.phone.PhonePage.Thumbnail;
+import me.tedecti.phone.PhonePage.UploadPage;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -151,6 +154,29 @@ final class ModScreens {
                     text(out, input.submit());
                 }
                 case CameraPage camera -> out.writeByte(10);
+                case MusicPage music -> {
+                    out.writeByte(11);
+                    text(out, music.refusal());
+                    text(out, music.plus());
+                    text(out, music.note());
+                    out.writeShort(music.songs().size());
+                    for (Song song : music.songs()) {
+                        out.writeLong(song.id());
+                        text(out, song.title());
+                        out.writeInt(song.seconds());
+                        text(out, song.play());
+                        text(out, song.delete());
+                    }
+                }
+                case UploadPage upload -> {
+                    out.writeByte(12);
+                    text(out, upload.title());
+                    text(out, upload.back());
+                    text(out, upload.note());
+                    out.writeShort(upload.left());
+                    out.writeInt(upload.maxBytes());
+                    out.writeShort(upload.maxSeconds());
+                }
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);

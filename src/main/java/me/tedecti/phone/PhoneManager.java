@@ -1,7 +1,6 @@
 package me.tedecti.phone;
 
 import me.tedecti.BreadlandPlugin;
-import me.tedecti.phone.voice.CallVoice;
 import me.tedecti.phone.voice.VoiceChatBridge;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
@@ -52,6 +51,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     private final PhonePrinter printer;
     private final PhoneCalls calls;
     private final PhoneModLink mod;
+    private final PhoneMusic music;
     private final Map<UUID, Integer> unread = new HashMap<>();
     private final BukkitTask secondTask;
     private final BukkitTask callTask;
@@ -64,21 +64,23 @@ public class PhoneManager implements PhoneModLink.Taps {
         this.store = new PhoneStore(new File(plugin.getDataFolder(), "phone.db"), plugin.getLogger());
         this.printer = new PhonePrinter(plugin, store);
         this.social = new PhoneSocial(plugin, this, store, printer);
-        this.calls = new PhoneCalls(plugin, this, store, loadVoice());
+        VoiceChatBridge voice = loadVoice();
+        this.calls = new PhoneCalls(plugin, this, store, voice);
+        this.music = new PhoneMusic(plugin, this, social, voice);
         this.mod = new PhoneModLink(plugin, calls, this);
         load();
         this.callTask = plugin.getServer().getScheduler().runTaskTimer(plugin, calls::tick, 1L, 1L);
         this.secondTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tickSecond, 20L, 20L);
     }
 
-    private CallVoice loadVoice() {
+    private VoiceChatBridge loadVoice() {
         if (!plugin.getServer().getPluginManager().isPluginEnabled("voicechat")) return null;
         try {
-            CallVoice voice = VoiceChatBridge.register(plugin.getServer());
-            if (voice != null) plugin.getLogger().info("Phone calls use Simple Voice Chat");
+            VoiceChatBridge voice = VoiceChatBridge.register(plugin.getServer());
+            if (voice != null) plugin.getLogger().info("Phone calls and music use Simple Voice Chat");
             return voice;
         } catch (LinkageError e) {
-            plugin.getLogger().warning("This version of Simple Voice Chat does not fit, phone calls will have no voice: " + e.getMessage());
+            plugin.getLogger().warning("This version of Simple Voice Chat does not fit, phone calls will have no voice and there will be no music: " + e.getMessage());
             return null;
         }
     }
@@ -98,6 +100,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         social.load(config);
         mod.load(config);
         calls.load(config);
+        music.load(config);
         printer.setNeedsMap(config.getBoolean("camera.print-needs-map"));
         photoCooldownMillis = Math.max(0, config.getLong("camera.cooldown-seconds")) * 1000;
     }
@@ -111,6 +114,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         secondTask.cancel();
         callTask.cancel();
         calls.shutdown();
+        music.shutdown();
         for (UUID id : Set.copyOf(sessions.keySet())) {
             Player player = plugin.getServer().getPlayer(id);
             if (player != null) putAway(player);
@@ -121,6 +125,10 @@ public class PhoneManager implements PhoneModLink.Taps {
 
     PhoneCalls getCalls() {
         return calls;
+    }
+
+    PhoneMusic getMusic() {
+        return music;
     }
 
     PhonePrinter getPrinter() {
@@ -150,6 +158,7 @@ public class PhoneManager implements PhoneModLink.Taps {
 
     public void onQuit(Player player) {
         calls.leave(player);
+        music.onQuit(player);
         mod.onQuit(player);
         sessions.remove(player.getUniqueId());
         unlocked.remove(player.getUniqueId());
@@ -217,6 +226,8 @@ public class PhoneManager implements PhoneModLink.Taps {
             PhonePage page = calls.page(player, screen);
             if (page == null) show(player, HOME);
             else send(player, screen, true, page);
+        } else if (PhoneMusic.handles(screen)) {
+            music.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
         } else if (PhoneSocial.handles(screen)) {
             // The player may have gone to another screen while this one was loading
             social.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
@@ -308,7 +319,8 @@ public class PhoneManager implements PhoneModLink.Taps {
                 show(player, session.screen);
             }
             default -> {
-                if (!calls.click(player, path) && !social.click(player, path, input) && PhoneSocial.handles(path)) show(player, path);
+                if (!calls.click(player, path) && !music.click(player, path) && !social.click(player, path, input)
+                    && (PhoneSocial.handles(path) || PhoneMusic.handles(path))) show(player, path);
             }
         }
     }
@@ -322,6 +334,21 @@ public class PhoneManager implements PhoneModLink.Taps {
         social.media().savePhoto(player, jpeg);
     }
 
+    @Override
+    public void upload(Player player, ModProtocol.UploadBegin upload) {
+        music.beginUpload(player, upload.id(), upload.size(), upload.name());
+    }
+
+    @Override
+    public void uploadPart(Player player, ModProtocol.UploadPart part) {
+        music.addToUpload(player, part.id(), part.from(), part.part());
+    }
+
+    @Override
+    public void uploadCancel(Player player) {
+        music.cancelUpload(player);
+    }
+
     private void lookChanged(Player player, Session session) {
         item.refresh(player);
         show(player, session.screen);
@@ -329,6 +356,7 @@ public class PhoneManager implements PhoneModLink.Taps {
 
     /** Whoever has put the phone in a pocket or given it away does not use it any more. */
     private void tickSecond() {
+        music.tickSecond();
         unlocked.keySet().removeIf(id -> {
             Player player = plugin.getServer().getPlayer(id);
             return player == null || !item.isHolding(player);

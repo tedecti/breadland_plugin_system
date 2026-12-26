@@ -29,6 +29,7 @@ public class ConfigManager {
         configs.put("config", plugin.getConfig());
         
         loadModuleConfig("events.yml");
+        loadModuleConfig("roles.yml");
         loadModuleConfig("phone.yml");
     }
 

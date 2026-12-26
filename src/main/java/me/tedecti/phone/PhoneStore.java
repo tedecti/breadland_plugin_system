@@ -104,6 +104,13 @@ public class PhoneStore {
             "CREATE INDEX likes_player ON likes (player)",
             "CREATE INDEX comments_author ON comments (author)",
         },
+        {
+            // The sound is in files, see PhoneMusicStore. The uploads are kept apart: a deleted track still counts for its day
+            "CREATE TABLE tracks (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, title TEXT NOT NULL, seconds INTEGER NOT NULL, added_at INTEGER NOT NULL)",
+            "CREATE INDEX tracks_owner ON tracks (owner, id)",
+            "CREATE TABLE uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, uploaded_at INTEGER NOT NULL)",
+            "CREATE INDEX uploads_owner ON uploads (owner, uploaded_at)",
+        },
     };
 
     private static final int KEPT_CALLS = 100;
@@ -113,10 +120,12 @@ public class PhoneStore {
     private final Logger logger;
     private final ExecutorService executor;
     private final PhoneMediaStore media = new PhoneMediaStore(this);
+    private final PhoneMusicStore music;
     private Connection connection;
 
     public PhoneStore(File file, Logger logger) {
         this.logger = logger;
+        this.music = new PhoneMusicStore(this, new File(file.getParentFile(), "music"));
         this.executor = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "breadland-phone-db"));
         try {
             file.getParentFile().mkdirs();
@@ -150,6 +159,10 @@ public class PhoneStore {
     /** Photos and the blog, in the same file. */
     public PhoneMediaStore media() {
         return media;
+    }
+
+    PhoneMusicStore music() {
+        return music;
     }
 
     public boolean isOpen() {

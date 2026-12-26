@@ -1,6 +1,7 @@
 package me.tedecti.phone;
 
 import me.tedecti.BreadlandPlugin;
+import me.tedecti.roles.RoleChangeEvent;
 import org.bukkit.block.Block;
 import org.bukkit.block.Crafter;
 import org.bukkit.entity.Player;
@@ -73,6 +74,11 @@ public class PhoneListener implements Listener {
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         phones.onQuit(event.getPlayer());
+    }
+
+    @EventHandler
+    public void onRoleChange(RoleChangeEvent event) {
+        phones.getMusic().onRoleChange(event.getPlayer());
     }
 
     @EventHandler

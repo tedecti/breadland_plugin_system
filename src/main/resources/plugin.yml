@@ -17,6 +17,9 @@ commands:
     description: Phone management
     usage: /phone <give|reload> [player]
     permission: breadland.phone.admin
+  role:
+    description: Shows the role of a player
+    usage: /role [player|list|reload]
   godvanish:
     description: Makes you invisible to everyone except one player
     usage: /godvanish <player>
@@ -37,6 +40,12 @@ permissions:
     default: op
   breadland.phone.moderate:
     description: Allows deleting blog posts of other players
+    default: op
+  breadland.phone.music:
+    description: Allows using B.Music on the phone without a role
+    default: op
+  breadland.role.admin:
+    description: Allows seeing roles of other players and reloading roles.yml
     default: op
   breadland.godvanish:
     description: Allows using GodVanish command

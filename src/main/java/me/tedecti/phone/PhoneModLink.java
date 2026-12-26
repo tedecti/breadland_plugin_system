@@ -35,6 +35,12 @@ class PhoneModLink implements PluginMessageListener {
         void click(Player player, String path, String input);
 
         void photo(Player player, byte[] jpeg);
+
+        void upload(Player player, ModProtocol.UploadBegin upload);
+
+        void uploadPart(Player player, ModProtocol.UploadPart part);
+
+        void uploadCancel(Player player);
     }
 
     private static final class Client {
@@ -115,6 +121,16 @@ class PhoneModLink implements PluginMessageListener {
         if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.screenOff());
     }
 
+    // --- Music ---
+
+    void showMusic(Player player, long track, boolean playing, int millis, int seconds, String title) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.music(track, playing, millis, seconds, title));
+    }
+
+    void showUpload(Player player, int id, int received) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.upload(id, received));
+    }
+
     /** People do not tap more than ten times a second for long. */
     private static boolean isTooFast(Client client) {
         long now = System.nanoTime();
@@ -181,12 +197,17 @@ class PhoneModLink implements PluginMessageListener {
             onFrame(player, client, frame);
         } else if (message instanceof ModProtocol.Ack ack) {
             onAck(client, ack);
+        } else if (message instanceof ModProtocol.UploadPart part) {
+            // Many in a row; only those that continue an allowed file are taken
+            if (isReady(player)) taps.uploadPart(player, part);
         } else if (isReady(player) && !isTooFast(client)) {
             switch (message) {
                 case ModProtocol.Open open -> taps.open(player);
                 case ModProtocol.Close close -> taps.close(player);
                 case ModProtocol.Click click when click.path() != null && click.path().length() <= 200 -> taps.click(player, click.path(), click.input());
                 case ModProtocol.Photo photo when ModProtocol.isJpeg(photo.jpeg(), PHOTO_SIZE, PHOTO_SIZE) -> taps.photo(player, photo.jpeg());
+                case ModProtocol.UploadBegin upload -> taps.upload(player, upload);
+                case ModProtocol.UploadCancel cancel -> taps.uploadCancel(player);
                 case null, default -> { }
             }
         }

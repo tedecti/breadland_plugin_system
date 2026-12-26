@@ -75,6 +75,20 @@ public sealed interface PhonePage {
      */
     record PostPage(Entry post, Entry previous, Entry next, String up, String down) implements PhonePage {}
 
+    /** @param play what a tap does. @param delete where the bin leads */
+    record Song(long id, String title, int seconds, String play, String delete) {}
+
+    /**
+     * B.Music. What is played now goes to the mod apart from the screen, see ModProtocol#music.
+     *
+     * @param refusal why the app does not work for this player; null if it does
+     * @param plus    where the "+" in the corner leads
+     */
+    record MusicPage(String refusal, String plus, String note, List<Song> songs) implements PhonePage {}
+
+    /** Choosing a file for B.Music: the mod shows the files of the player. @param left how many more can be added today */
+    record UploadPage(String title, String back, String note, int left, int maxBytes, int maxSeconds) implements PhonePage {}
+
     /** @param text what is wrong, usually. @param submit what to do with a typed text */
     record InputPage(String title, String text, String label, int maxLength, String initial, String submitLabel, String submit, String back)
         implements PhonePage {}

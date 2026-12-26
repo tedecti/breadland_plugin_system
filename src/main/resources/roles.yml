@@ -1,0 +1,31 @@
+# Роли игроков, от младшей к старшей. Старшая роль даёт всё, что даёт младшая.
+#
+# id     — имя роли для настроек плагина (например, phone.yml → music.min-role)
+# title  — как роль называется для игроков
+# groups — группы LuckPerms, которые дают эту роль. Имена должны совпадать с группами на сервере.
+#
+# Роль также даёт право breadland.role.<id>, если групп нет или LuckPerms не стоит.
+# Новую привилегию достаточно вписать в список на её место.
+roles:
+  - id: b-music
+    title: 'Б.Музыка'
+    groups: [b-music, bmusic]
+  - id: support
+    title: 'Поддержка'
+    groups: [support]
+  - id: elite
+    title: 'Элита'
+    groups: [elite]
+  - id: legend
+    title: 'Легенда'
+    groups: [legend]
+
+messages:
+  usage: '&7Использование: /role [ник|list|reload]'
+  own: '&7Ваша роль: &a%role%'
+  own-none: '&7У вас нет роли.'
+  other: '&7Роль игрока %player%: &a%role%'
+  other-none: '&7У игрока %player% нет роли.'
+  list: '&7Роли от младшей к старшей: &a%roles%'
+  player-not-found: '&cИгрок не найден.'
+  reloaded: '&aРоли перезагружены.'
