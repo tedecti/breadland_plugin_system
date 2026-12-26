@@ -17,7 +17,8 @@ import java.util.UUID;
  * call. Main thread only.</p>
  */
 class PhoneModLink implements PluginMessageListener {
-    static final int PHOTO_SIZE = 320;
+    /** Upright, like the picture on the screen of the camera. */
+    static final int PHOTO_WIDTH = 288, PHOTO_HEIGHT = 384;
     private static final int MAX_TAPS = 30;
 
     /** What the calls decide. */
@@ -121,6 +122,11 @@ class PhoneModLink implements PluginMessageListener {
         if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.screenOff());
     }
 
+    /** A card over the game. @param seconds 0 to take it away */
+    void notify(Player player, java.util.UUID head, int seconds, String title, String text) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.notify(head, seconds, title, text));
+    }
+
     // --- Music ---
 
     void showMusic(Player player, long track, boolean playing, int millis, int seconds, String title) {
@@ -144,10 +150,10 @@ class PhoneModLink implements PluginMessageListener {
     // --- Calls ---
 
     /** Tells the mod about the call, if anything has changed since the last time. */
-    void showCall(Player player, int id, boolean send, boolean muted, int camera, String title, java.util.List<ModProtocol.Peer> peers, int seconds) {
+    void showCall(Player player, int id, boolean send, boolean video, boolean muted, int camera, String title, java.util.List<ModProtocol.Peer> peers, int seconds) {
         Client client = clients.get(player.getUniqueId());
         if (client == null) return;
-        ModProtocol.Call call = new ModProtocol.Call(id, send, width, height, fps, kbps, muted, camera, title, peers);
+        ModProtocol.Call call = new ModProtocol.Call(id, send, video, width, height, fps, kbps, muted, camera, title, peers);
         if (call.equals(client.call)) return;
         if (client.call == null || client.call.id() != id) {
             client.lastNumber = 0;
@@ -205,7 +211,7 @@ class PhoneModLink implements PluginMessageListener {
                 case ModProtocol.Open open -> taps.open(player);
                 case ModProtocol.Close close -> taps.close(player);
                 case ModProtocol.Click click when click.path() != null && click.path().length() <= 200 -> taps.click(player, click.path(), click.input());
-                case ModProtocol.Photo photo when ModProtocol.isJpeg(photo.jpeg(), PHOTO_SIZE, PHOTO_SIZE) -> taps.photo(player, photo.jpeg());
+                case ModProtocol.Photo photo when ModProtocol.isJpeg(photo.jpeg(), PHOTO_WIDTH, PHOTO_HEIGHT) -> taps.photo(player, photo.jpeg());
                 case ModProtocol.UploadBegin upload -> taps.upload(player, upload);
                 case ModProtocol.UploadCancel cancel -> taps.uploadCancel(player);
                 case null, default -> { }

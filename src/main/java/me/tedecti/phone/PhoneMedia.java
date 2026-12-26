@@ -207,8 +207,8 @@ class PhoneMedia {
         List<Message> comments = db.media().getComments(viewer.id(), id, size + 1);
         boolean hasMore = comments.size() > size;
         return new ChatPage("Комментарии", "post/" + id, null, "comment/" + id, "Комментарий", maxCommentLength, null, true,
-            social.lines(hasMore ? comments.subList(1, comments.size()) : comments, "contact/", null),
-            PhoneSocial.older("comments/" + id, pages, hasMore));
+            social.lines(hasMore ? comments.subList(1, comments.size()) : comments, "contact/", null, java.util.Map.of()),
+            PhoneSocial.older("comments/" + id, pages, hasMore), null);
     }
 
     // --- Buttons ---
@@ -297,7 +297,7 @@ class PhoneMedia {
         social.act(player, db -> db.media().addComment(self, post, text), found -> {
             phones.show(player, found == null ? BLOG : "comments/" + post);
             Player author = found == null || found.author().equals(self) ? null : player.getServer().getPlayer(found.author());
-            if (author != null && phones.canNotify(author)) phones.notifyMessage(author, name + " (блог)", text);
+            if (author != null && phones.canNotify(author)) phones.notifyMessage(author, self, name + " (блог)", text);
         });
     }
 

@@ -36,22 +36,16 @@ class PhoneCalls implements PhoneModLink.Calls {
     static final String IN_CALL = "incall";
 
     /** The order is known to the mod. */
-    enum Camera {
-        FRONT("лицо"), BACK("вид вперёд"), OFF("выключена");
-
-        final String title;
-
-        Camera(String title) {
-            this.title = title;
-        }
-    }
+    enum Camera { FRONT, BACK, OFF }
 
     private static final class Member {
         final Player player;
         final boolean caller;
         boolean joined;
         long joinedAt;
-        Camera camera = Camera.FRONT;
+        Camera camera;
+        /** What the camera comes back to after it was off. */
+        Camera lastCamera = Camera.FRONT;
         boolean muted;
         /** From which slot the phone was moved to the other hand; -1 if it was not. */
         int movedFrom = -1;
@@ -60,7 +54,8 @@ class PhoneCalls implements PhoneModLink.Calls {
         UUID peer;
         String peerName;
 
-        Member(Player player, boolean caller) {
+        Member(Player player, boolean caller, Camera camera) {
+            this.camera = camera;
             this.player = player;
             this.caller = caller;
         }
@@ -73,14 +68,21 @@ class PhoneCalls implements PhoneModLink.Calls {
         final String title;
         /** 0 for a call of two. */
         final long chat;
+        /** Started as a video call: the cameras are on from the beginning. */
+        final boolean withVideo;
         final Map<UUID, Member> members = new LinkedHashMap<>();
         int seconds;
         /** Replaced as a whole when someone comes or goes. */
         List<Member> talking = List.of();
 
-        Call(String title, long chat) {
+        Call(String title, long chat, boolean withVideo) {
+            this.withVideo = withVideo;
             this.title = title;
             this.chat = chat;
+        }
+
+        Member newMember(Player player, boolean caller) {
+            return new Member(player, caller, withVideo ? Camera.FRONT : Camera.OFF);
         }
 
         boolean isLive() {
@@ -120,6 +122,11 @@ class PhoneCalls implements PhoneModLink.Calls {
             Player player = plugin.getServer().getPlayer(id);
             if (player != null) leave(player);
         }
+    }
+
+    /** Whether the server allows cameras in calls. */
+    boolean hasVideo() {
+        return video;
     }
 
     // --- State ---
@@ -184,14 +191,14 @@ class PhoneCalls implements PhoneModLink.Calls {
                 if (other != member) peers.add(new ModProtocol.Peer(other.player.getUniqueId(), other.player.getName(), streams(call, other, member), other.muted, other.camera.ordinal()));
             }
             String title = call.chat != 0 ? call.title : callerName(call, member.player);
-            mod().showCall(member.player, call.id, streamsToSomeone(call, member), member.muted, member.camera.ordinal(), title, peers,
+            mod().showCall(member.player, call.id, streamsToSomeone(call, member), video && call.chat == 0, member.muted, member.camera.ordinal(), title, peers,
                 (int) ((System.currentTimeMillis() - member.joinedAt) / 1000));
         }
     }
 
     // --- Starting ---
 
-    void callPlayer(Player caller, UUID target, String name, boolean blocked) {
+    void callPlayer(Player caller, UUID target, String name, boolean blocked, boolean withVideo) {
         if (isInCall(caller)) {
             phones.show(caller, startScreen(caller));
             return;
@@ -205,7 +212,7 @@ class PhoneCalls implements PhoneModLink.Calls {
             phones.show(caller, back, PhoneSocial.Notice.of(reachable ? "Абонент занят" : "Абонент недоступен"));
             return;
         }
-        start(caller, List.of(other), name, 0);
+        start(caller, List.of(other), name, 0, withVideo && video);
     }
 
     /** @param targets members of the group who have not blocked the caller and are not blocked by them */
@@ -221,7 +228,7 @@ class PhoneCalls implements PhoneModLink.Calls {
                 phones.show(caller, "group/" + chat, PhoneSocial.Notice.of("В звонке нет мест"));
                 return;
             }
-            call.members.put(caller.getUniqueId(), new Member(caller, false));
+            call.members.put(caller.getUniqueId(), call.newMember(caller, false));
             calls.put(caller.getUniqueId(), call);
             accept(caller);
             return;
@@ -234,7 +241,7 @@ class PhoneCalls implements PhoneModLink.Calls {
             else if (!target.equals(caller.getUniqueId())) log(target, null, title, chat, PhoneStore.CallKind.MISSED, 0);
         }
         if (found.isEmpty()) phones.show(caller, "group/" + chat, PhoneSocial.Notice.of("Никто не доступен"));
-        else start(caller, found, title, chat);
+        else start(caller, found, title, chat, false);
     }
 
     /** To the caller someone in GodVanish is simply not online. */
@@ -242,15 +249,15 @@ class PhoneCalls implements PhoneModLink.Calls {
         return other != null && !other.equals(caller) && caller.canSee(other) && !other.isDead() && phones.canNotify(other);
     }
 
-    private void start(Player caller, List<Player> others, String title, long chat) {
-        Call call = new Call(title, chat);
-        Member self = new Member(caller, true);
+    private void start(Player caller, List<Player> others, String title, long chat, boolean withVideo) {
+        Call call = new Call(title, chat, withVideo);
+        Member self = call.newMember(caller, true);
         self.joined = true;
         self.joinedAt = System.currentTimeMillis();
         call.members.put(caller.getUniqueId(), self);
         calls.put(caller.getUniqueId(), call);
         for (Player other : others) {
-            call.members.put(other.getUniqueId(), new Member(other, false));
+            call.members.put(other.getUniqueId(), call.newMember(other, false));
             calls.put(other.getUniqueId(), call);
         }
         update(call);
@@ -261,10 +268,16 @@ class PhoneCalls implements PhoneModLink.Calls {
     private void ring(Call call, Player player) {
         String from = callerName(call, player);
         player.playSound(Sound.sound(Key.key("minecraft", "block.note_block.chime"), Sound.Source.PLAYER, 0.8f, call.seconds % 2 == 0 ? 1.2f : 1.5f), Sound.Emitter.self());
-        // The line would be drawn over the raised phone
-        if (!phones.isOpen(player)) player.sendActionBar(Component.text("☎ " + from + " звонит  ·  откройте телефон, чтобы ответить", NamedTextColor.GREEN));
+        // Rings every second, so the card stays until the answer
+        if (!INCOMING.equals(phones.getScreen(player))) {
+            mod().notify(player, call.chat != 0 ? null : other(call, player), 2, from, (call.withVideo ? "Видеозвонок" : "Звонит вам") + " · откройте телефон");
+        }
         // Whoever is using the phone is not interrupted
         if (!phones.isOpen(player)) phones.light(player, INCOMING);
+    }
+
+    private static UUID other(Call call, Player player) {
+        return call.members.keySet().stream().filter(id -> !id.equals(player.getUniqueId())).findFirst().orElse(null);
     }
 
     private static String callerName(Call call, Player player) {
@@ -285,9 +298,22 @@ class PhoneCalls implements PhoneModLink.Calls {
                 if (wasOpen) phones.show(player, PhoneManager.HOME);
             }
             case "callcamera" -> {
-                if (member == null) return true;
-                member.camera = Camera.values()[(member.camera.ordinal() + 1) % Camera.values().length];
-                phones.show(player, IN_CALL);
+                if (member == null || !hasCamera(player)) return true;
+                if (member.camera == Camera.OFF) member.camera = member.lastCamera;
+                else {
+                    member.lastCamera = member.camera;
+                    member.camera = Camera.OFF;
+                }
+            }
+            case "callflip" -> {
+                if (member != null) switchCamera(player);
+            }
+            case "callchat" -> {
+                Call call = calls.get(player.getUniqueId());
+                if (call == null) return true;
+                UUID other = other(call, player);
+                if (call.chat != 0) phones.show(player, "chat/" + call.chat);
+                else if (other != null) phones.click(player, "direct/" + other, null);
             }
             case "callmute" -> {
                 if (member == null) return true;
@@ -305,7 +331,14 @@ class PhoneCalls implements PhoneModLink.Calls {
     /** The F key while talking. */
     void switchCamera(Player player) {
         Member member = member(player);
-        if (member != null) member.camera = member.camera == Camera.FRONT ? Camera.BACK : Camera.FRONT;
+        if (member == null || !hasCamera(player)) return;
+        // Turning the phone over must not switch on a camera that was off
+        if (member.camera != Camera.OFF) member.camera = member.camera == Camera.FRONT ? Camera.BACK : Camera.FRONT;
+    }
+
+    private boolean hasCamera(Player player) {
+        Call call = calls.get(player.getUniqueId());
+        return video && call != null && call.chat == 0;
     }
 
     private void accept(Player player) {
@@ -344,7 +377,7 @@ class PhoneCalls implements PhoneModLink.Calls {
         }
         phones.getItem().refresh(player);
         player.playSound(Sound.sound(Key.key("minecraft", "block.note_block.pling"), Sound.Source.PLAYER, 0.6f, 1.8f), Sound.Emitter.self());
-        player.sendActionBar(Component.text("F — перевернуть камеру  ·  Shift+F — меню звонка", NamedTextColor.WHITE));
+        player.sendActionBar(Component.text((member.camera == Camera.OFF ? "" : "F — перевернуть камеру  ·  ") + "Shift+F — меню звонка", NamedTextColor.WHITE));
     }
 
     // --- Ending ---
@@ -491,21 +524,13 @@ class PhoneCalls implements PhoneModLink.Calls {
             if (member != self && (call.chat == 0 || !name.equals(INCOMING) || member.joined)) rows.add(row(call, member));
         }
         return switch (name) {
-            case INCOMING -> new ListPage(call.chat != 0 ? call.title : "Звонок", PhoneManager.HOME, null, rows, "Входящий звонок",
+            case INCOMING -> new ListPage(call.chat != 0 ? call.title : "Звонок", PhoneManager.HOME, null, rows, call.withVideo ? "Входящий видеозвонок" : "Входящий звонок",
                 List.of(new Button("Ответить", "accept", false), new Button("Отклонить", "decline", true)), null, null);
-            case CALLING -> new ListPage(call.chat != 0 ? call.title : "Звонок", PhoneManager.HOME, null, rows, "Вызов...",
+            case CALLING -> new ListPage(call.chat != 0 ? call.title : "Звонок", PhoneManager.HOME, null, rows, call.withVideo ? "Видеозвонок..." : "Вызов...",
                 List.of(new Button("Отменить", "hangup", true)), null, null);
             default -> {
-                List<Button> buttons = new ArrayList<>();
-                if (video) buttons.add(new Button(switch (self.camera) {
-                    case FRONT -> "Камера: лицо";
-                    case BACK -> "Камера: вид";
-                    case OFF -> "Камера: выкл";
-                }, "callcamera", self.camera == Camera.OFF));
-                buttons.add(new Button(self.muted ? "Микрофон выкл" : "Микрофон вкл", "callmute", self.muted));
-                buttons.add(new Button("Завершить", "hangup", true));
                 String note = voice == null ? "На сервере нет голосового чата" : voice.isConnected(player.getUniqueId()) ? "" : "Нужен мод Simple Voice Chat";
-                yield new ListPage(call.chat != 0 ? call.title : "Звонок", PhoneManager.HOME, null, rows, note, buttons, null, null);
+                yield new ListPage(call.chat != 0 ? call.title : "Звонок", PhoneManager.HOME, null, rows, note, List.of(), null, null);
             }
         };
     }

@@ -25,6 +25,11 @@ class PhoneTime {
         return (at.toLocalDate().equals(LocalDate.now(zone)) ? TIME : SHORT_DATE).format(at);
     }
 
+    /** Above a message: with the day, unless it was today. */
+    String messageTime(long millis) {
+        return Instant.ofEpochMilli(millis).atZone(zone).toLocalDate().equals(LocalDate.now(zone)) ? shortTime(millis) : longTime(millis);
+    }
+
     /** When today began. */
     long startOfDay() {
         return LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli();

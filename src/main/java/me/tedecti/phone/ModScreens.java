@@ -105,8 +105,16 @@ final class ModScreens {
                         text(out, line.time());
                         out.writeLong(line.image());
                         text(out, line.action());
+                        text(out, line.status());
                     }
                     text(out, chat.older());
+                    out.writeBoolean(chat.header() != null);
+                    if (chat.header() != null) {
+                        uuid(out, chat.header().head());
+                        online(out, chat.header().online());
+                        text(out, chat.header().call());
+                        text(out, chat.header().video());
+                    }
                 }
                 case GridPage grid -> {
                     out.writeByte(6);
@@ -192,7 +200,7 @@ final class ModScreens {
             text(out, row.subtitle());
             text(out, row.side());
             out.writeShort(Math.min(row.unread(), 999));
-            out.writeByte(row.online() == null ? 0 : row.online() ? 1 : 2);
+            online(out, row.online());
             text(out, row.action());
         }
     }
@@ -219,6 +227,10 @@ final class ModScreens {
             text(out, button.action());
             out.writeBoolean(button.destructive());
         }
+    }
+
+    private static void online(DataOutputStream out, Boolean online) throws IOException {
+        out.writeByte(online == null ? 0 : online ? 1 : 2);
     }
 
     /** All zeros mean nobody. */

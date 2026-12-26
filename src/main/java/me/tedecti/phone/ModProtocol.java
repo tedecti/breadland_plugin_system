@@ -12,13 +12,13 @@ import java.util.UUID;
  * byte with its length and UTF-8.
  */
 final class ModProtocol {
-    static final int VERSION = 5;
+    static final int VERSION = 6;
     static final String CONTROL = "breadland:phone";
     static final String VIDEO = "breadland:video";
     static final int MAX_JPEG = 30_000;
 
     static final byte SCREEN = 0x04;
-    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, FRAME = 0x10, ACK = 0x11;
+    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, FRAME = 0x10, ACK = 0x11;
     private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26;
 
     /** From the mod. */
@@ -49,8 +49,8 @@ final class ModProtocol {
     /** @param camera the order of {@link PhoneCalls.Camera}, the same in the mod */
     record Peer(UUID id, String name, boolean streams, boolean muted, int camera) {}
 
-    /** Everything about a call except for its time. Sent again only when it changes. */
-    record Call(int id, boolean send, int width, int height, int fps, int kbps, boolean muted, int camera, String title, List<Peer> peers) {}
+    /** Everything about a call except for its time. Sent again only when it changes. @param video whether cameras are allowed */
+    record Call(int id, boolean send, boolean video, int width, int height, int fps, int kbps, boolean muted, int camera, String title, List<Peer> peers) {}
 
     private ModProtocol() {}
 
@@ -63,7 +63,7 @@ final class ModProtocol {
 
     static byte[] call(Call call, int seconds) {
         ByteBuffer out = ByteBuffer.allocate(300 + call.peers.size() * 300);
-        out.put(CALL).putInt(call.id).put((byte) ((call.send ? 1 : 0) | (call.muted ? 2 : 0))).put((byte) call.camera)
+        out.put(CALL).putInt(call.id).put((byte) ((call.send ? 1 : 0) | (call.muted ? 2 : 0) | (call.video ? 4 : 0))).put((byte) call.camera)
             .putShort((short) call.width).putShort((short) call.height).put((byte) call.fps).putShort((short) call.kbps).putInt(seconds);
         put(out, call.title);
         out.put((byte) call.peers.size());
@@ -100,6 +100,19 @@ final class ModProtocol {
     /** @param received how much of the file is here, -1 if it is not needed any more */
     static byte[] upload(int id, int received) {
         return ByteBuffer.allocate(9).put(UPLOAD).putInt(id).putInt(received).array();
+    }
+
+    /**
+     * A card at the top of the window, a new one takes the place of the old one.
+     *
+     * @param head    whose face to show, null for a group
+     * @param seconds how long to show it, 0 to take it away
+     */
+    static byte[] notify(UUID head, int seconds, String title, String text) {
+        byte[] first = text(title), second = text(text);
+        return ByteBuffer.allocate(20 + first.length + second.length).put(NOTIFY)
+            .putLong(head == null ? 0 : head.getMostSignificantBits()).putLong(head == null ? 0 : head.getLeastSignificantBits())
+            .put((byte) seconds).put((byte) first.length).put(first).put((byte) second.length).put(second).array();
     }
 
     static byte[] frame(Frame frame, UUID sender) {

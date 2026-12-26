@@ -28,6 +28,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     public static final String LOCK = "lock";
     public static final String HOME = "home";
     private static final String CONFIG = "phone.yml";
+    private static final int NOTIFICATION_SECONDS = 5;
 
     /** An open phone. A new object for every screen shown. */
     private static final class Session {
@@ -272,13 +273,10 @@ public class PhoneManager implements PhoneModLink.Taps {
         return mod.isReady(player) && item.isCarrying(player) && !settings.isQuiet(player);
     }
 
-    public void notifyMessage(Player player, String from, String text) {
+    /** @param head who has written, null for a group */
+    public void notifyMessage(Player player, UUID head, String from, String text) {
         player.playSound(Sound.sound(Key.key("minecraft", "block.note_block.bell"), Sound.Source.PLAYER, 0.6f, 1.6f), Sound.Emitter.self());
-        // The line would be drawn over the raised phone
-        if (isOpen(player)) return;
-        player.sendActionBar(Component.text()
-            .append(Component.text("✉ " + from + ": ", NamedTextColor.GREEN))
-            .append(Component.text(text.length() > 60 ? text.substring(0, 60) + "..." : text, NamedTextColor.WHITE)));
+        mod.notify(player, head, NOTIFICATION_SECONDS, from, text);
     }
 
     // --- Taps ---

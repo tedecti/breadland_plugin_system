@@ -51,6 +51,9 @@ public class PhoneMediaStore {
         if (data == null) return null;
         try {
             BufferedImage picture = decode(data);
+            // A map is square, and an upright photo is cut to its middle
+            int side = Math.min(picture.getWidth(), picture.getHeight());
+            picture = picture.getSubimage((picture.getWidth() - side) / 2, (picture.getHeight() - side) / 2, side, side);
             BufferedImage scaled = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
             Graphics2D graphics = scaled.createGraphics();
             graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);

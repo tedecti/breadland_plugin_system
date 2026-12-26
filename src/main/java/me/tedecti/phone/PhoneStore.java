@@ -111,6 +111,12 @@ public class PhoneStore {
             "CREATE TABLE uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, uploaded_at INTEGER NOT NULL)",
             "CREATE INDEX uploads_owner ON uploads (owner, uploaded_at)",
         },
+        {
+            // What others are told about reading. Apart from read_id: someone in GodVanish reads without being noticed
+            "ALTER TABLE members ADD COLUMN seen_id INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE members ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0",
+            "UPDATE members SET seen_id = read_id",
+        },
     };
 
     private static final int KEPT_CALLS = 100;
@@ -314,6 +320,29 @@ public class PhoneStore {
         update("UPDATE members SET read_id = COALESCE((SELECT MAX(id) FROM messages WHERE chat = ?), read_id) WHERE chat = ? AND player = ?", chat, chat, player);
     }
 
+    /**
+     * Tells the others that the messages have been read. The time changes only if there was something of theirs to read.
+     *
+     * @return whether anything has changed for them
+     */
+    public boolean markSeen(UUID player, long chat) throws SQLException {
+        return update("UPDATE members SET seen_id = read_id, seen_at = ? WHERE chat = ? AND player = ? AND EXISTS"
+            + " (SELECT 1 FROM messages m WHERE m.chat = members.chat AND m.id > members.seen_id AND m.id <= members.read_id AND m.sender <> members.player)",
+            System.currentTimeMillis(), chat, player) > 0;
+    }
+
+    /** How far one of the others has read. @param sinceId nothing up to it is seen by them at all. @param at when, 0 if it is not known */
+    public record Seen(long sinceId, long messageId, long at) {
+        public boolean has(long message) {
+            return message > sinceId && message <= messageId;
+        }
+    }
+
+    public List<Seen> getSeen(UUID player, long chat) throws SQLException {
+        return list(row -> new Seen(row.getLong("since_id"), row.getLong("seen_id"), row.getLong("seen_at")),
+            "SELECT since_id, seen_id, seen_at FROM members WHERE chat = ? AND player <> ?", chat, player);
+    }
+
     public int countUnread(UUID player) throws SQLException {
         return first(row -> row.getInt(1), "SELECT COUNT(*) FROM members me JOIN messages m ON m.chat = me.chat WHERE me.player = ? AND " + IS_UNREAD, player);
     }
@@ -409,7 +438,7 @@ public class PhoneStore {
     }
 
     private void addMember(long chat, UUID player, long sinceId) throws SQLException {
-        update("INSERT INTO members VALUES (?, ?, ?, ?)", chat, player, sinceId, sinceId);
+        update("INSERT INTO members (chat, player, since_id, read_id, seen_id) VALUES (?, ?, ?, ?, ?)", chat, player, sinceId, sinceId, sinceId);
     }
 
     private void note(long chat, String text) throws SQLException {

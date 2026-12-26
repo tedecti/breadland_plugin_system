@@ -47,6 +47,8 @@ public class PhoneSocial {
     /** A message to a client has a limit of a megabyte. */
     private static final int MAX_PAGES = 4;
     private static final int LOCK_NOTIFICATIONS = 3;
+    /** After such a pause the time is written above the next message. */
+    private static final long SILENCE_MILLIS = 10 * 60_000;
 
     /** What to say above the content of a screen (an error, usually) and what to leave in its text field. */
     public record Notice(String text, String input) {
@@ -58,14 +60,14 @@ public class PhoneSocial {
     }
 
     /** Things of the main thread that database queries need. */
-    record Viewer(UUID id, String name, Map<UUID, String> online, boolean moderator) {}
+    record Viewer(UUID id, String name, Map<UUID, String> online, boolean moderator, boolean hidden) {}
 
     private record Callee(Person person, boolean blocked) {}
 
     private record Party(Chat chat, List<UUID> members) {}
 
     /** @param page null if there is nothing to show. @param images files of the photos the mod does not have yet */
-    private record Loaded(PhonePage page, Map<Long, byte[]> images, int unread) {}
+    private record Loaded(PhonePage page, Map<Long, byte[]> images, int unread, List<UUID> toldSeen) {}
 
     private final BreadlandPlugin plugin;
     private final PhoneManager phones;
@@ -148,11 +150,22 @@ public class PhoneSocial {
         Viewer viewer = viewer(player);
         LongPredicate isKnown = image -> phones.getMod().hasImage(player, image);
         query(db -> {
-            PhonePage page = page(db, viewer, screen.split("/"), notice);
+            String[] path = screen.split("/");
+            PhonePage page = page(db, viewer, path, notice);
+            // Whoever has this chat open now must see that their messages are read
+            List<UUID> toldSeen = List.of();
+            if (page instanceof ChatPage && path[0].equals("chat") && !viewer.hidden() && db.markSeen(viewer.id(), number(path, 1))) {
+                toldSeen = db.getMembers(number(path, 1)).stream().map(Person::id).filter(id -> !id.equals(viewer.id())).toList();
+            }
             Map<Long, byte[]> images = new HashMap<>();
             if (page != null) for (long image : ModScreens.images(page)) images.put(image, db.media().getImage(image));
-            return new Loaded(page, images, db.countUnread(viewer.id()));
+            return new Loaded(page, images, db.countUnread(viewer.id()), toldSeen);
         }, loaded -> {
+            for (UUID id : loaded.toldSeen()) {
+                Player other = plugin.getServer().getPlayer(id);
+                String shown = other == null ? null : phones.getScreen(other);
+                if (shown != null && isPage(shown, "chat/" + number(screen.split("/"), 1))) phones.show(other, shown);
+            }
             if (!player.isOnline()) return;
             phones.setUnread(player, loaded.unread());
             if (!isWanted.getAsBoolean()) return;
@@ -175,7 +188,7 @@ public class PhoneSocial {
             // Someone in GodVanish must not be given away by the phone
             if (!other.equals(player) && player.canSee(other)) online.put(other.getUniqueId(), other.getName());
         }
-        return new Viewer(player.getUniqueId(), player.getName(), online, isModerator(player));
+        return new Viewer(player.getUniqueId(), player.getName(), online, isModerator(player), plugin.getGodVanishManager().isVanished(player));
     }
 
     private PhonePage page(PhoneStore db, Viewer viewer, String[] path, Notice notice) throws SQLException {
@@ -287,17 +300,44 @@ public class PhoneSocial {
         String self = "chat/" + chatId;
         List<Message> messages = db.getMessages(viewer.id(), chatId, size + 1);
         boolean hasMore = messages.size() > size;
+        List<Message> shown = hasMore ? messages.subList(1, messages.size()) : messages;
+        boolean direct = !chat.group() && chat.other() != null && !db.isBlocked(viewer.id(), chat.other());
+        PhonePage.Header header = new PhonePage.Header(chat.group() ? null : chat.other(), chat.group() ? null : viewer.online().containsKey(chat.other()),
+            chat.group() ? "callgroup/" + chatId : direct ? "voicecall/" + chat.other() : null,
+            direct && phones.getCalls().hasVideo() ? "call/" + chat.other() : null);
         return new ChatPage(chat.title(), CHATS, chat.group() ? "group/" + chatId : "contact/" + chat.other(), "send/" + chatId, "Сообщение", maxLength,
-            "attach/" + chatId, chat.group(), lines(hasMore ? messages.subList(1, messages.size()) : messages, null, "shot/" + chatId + "/"),
-            older(self, pages, hasMore));
+            "attach/" + chatId, chat.group(), lines(shown, null, "shot/" + chatId + "/", statuses(shown, viewer.id(), chat.group(), db.getSeen(viewer.id(), chatId))),
+            older(self, pages, hasMore), header);
     }
 
-    /** @param toSender where a tap on a text leads, null for nowhere. @param toPhoto the same for a photo */
-    List<PhonePage.Line> lines(List<Message> messages, String toSender, String toPhoto) {
+    /** What to write under our messages: under the last one that was read, and under the last one if it was not. */
+    private Map<Long, String> statuses(List<Message> messages, UUID self, boolean group, List<PhoneStore.Seen> seen) {
+        Map<Long, String> result = new HashMap<>();
+        List<Message> mine = messages.stream().filter(message -> self.equals(message.sender())).toList();
+        if (mine.isEmpty()) return result;
+        Message last = mine.getLast();
+        long readers = seen.stream().filter(each -> each.has(last.id())).count();
+        if (group) {
+            result.put(last.id(), readers == 0 ? "Отправлено" : "Прочитали: " + readers);
+            return result;
+        }
+        if (readers == 0) result.put(last.id(), "Отправлено");
+        if (seen.isEmpty()) return result;
+        PhoneStore.Seen other = seen.getFirst();
+        mine.reversed().stream().filter(message -> other.has(message.id())).findFirst()
+            .ifPresent(message -> result.put(message.id(), other.at() < message.at() ? "Прочитано" : "Прочитано " + phones.getTime().shortTime(other.at())));
+        return result;
+    }
+
+    /** @param toSender where a tap on a text leads, null for nowhere. @param toPhoto the same for a photo. @param statuses by the message */
+    List<PhonePage.Line> lines(List<Message> messages, String toSender, String toPhoto, Map<Long, String> statuses) {
         List<PhonePage.Line> lines = new ArrayList<>();
+        long previous = 0;
         for (Message message : messages) {
             String action = message.image() != 0 && toPhoto != null ? toPhoto + message.id() : toSender != null && message.sender() != null ? toSender + message.sender() : null;
-            lines.add(new PhonePage.Line(message.sender(), message.senderName(), message.text(), phones.getTime().shortTime(message.at()), message.image(), action));
+            lines.add(new PhonePage.Line(message.sender(), message.senderName(), message.text(),
+                message.at() - previous > SILENCE_MILLIS ? phones.getTime().messageTime(message.at()) : null, message.image(), action, statuses.get(message.id())));
+            previous = message.at();
         }
         return lines;
     }
@@ -401,9 +441,9 @@ public class PhoneSocial {
             }
             case "direct" -> withPerson(parts, 1, other ->
                 act(player, db -> db.openDirectChat(self, other), chat -> phones.show(player, chat == null ? CONTACTS : "chat/" + chat.id())));
-            case "call" -> withPerson(parts, 1, other -> act(player, db -> new Callee(db.getPlayer(other), db.isBlocked(self, other) || db.isBlocked(other, self)), callee -> {
+            case "call", "voicecall" -> withPerson(parts, 1, other -> act(player, db -> new Callee(db.getPlayer(other), db.isBlocked(self, other) || db.isBlocked(other, self)), callee -> {
                 if (callee.person() == null || other.equals(self)) phones.show(player, CONTACTS);
-                else phones.getCalls().callPlayer(player, other, callee.person().name(), callee.blocked());
+                else phones.getCalls().callPlayer(player, other, callee.person().name(), callee.blocked(), parts[0].equals("call"));
             }));
             case "callgroup" -> act(player, db -> {
                 Chat chat = db.getChat(self, chatId);
@@ -456,7 +496,7 @@ public class PhoneSocial {
         String name = player.getName();
         query(db -> db.send(self, chatId, text, 0), sent -> {
             // The message is delivered even if the sender has left or put the phone away meanwhile
-            if (sent.status() == Status.OK) deliver(sent, name, text);
+            if (sent.status() == Status.OK) deliver(sent, self, name, text);
             if (!phones.isOpen(player)) return;
             switch (sent.status()) {
                 case OK -> phones.show(player, "chat/" + chatId);
@@ -475,7 +515,7 @@ public class PhoneSocial {
             PhoneMediaStore.Photo photo = db.media().getPhoto(self, photoId);
             return photo == null ? Sent.failed(Status.NOT_FOUND) : db.send(self, chatId, "", photo.image());
         }, sent -> {
-            if (sent.status() == Status.OK) deliver(sent, name, "Фото");
+            if (sent.status() == Status.OK) deliver(sent, self, name, "Фото");
             if (!phones.isOpen(player)) return;
             if (sent.status() == Status.OK) phones.show(player, "chat/" + chatId);
             else phones.show(player, "photo/" + photoId, Notice.of("Фото не доставлено"));
@@ -491,7 +531,7 @@ public class PhoneSocial {
     }
 
     /** Those who are not online will find the message when they join: it is unread in the database. */
-    private void deliver(Sent sent, String senderName, String text) {
+    private void deliver(Sent sent, UUID sender, String senderName, String text) {
         String from = sent.chat().group() ? senderName + " (" + sent.chat().title() + ")" : senderName;
         sent.unread().forEach((id, unread) -> {
             Player player = plugin.getServer().getPlayer(id);
@@ -501,7 +541,7 @@ public class PhoneSocial {
             String screen = phones.getScreen(player);
             boolean reading = screen != null && isPage(screen, "chat/" + sent.chat().id());
             if (reading || PhoneManager.LOCK.equals(screen) || PhoneManager.HOME.equals(screen) || CHATS.equals(screen)) phones.show(player, screen);
-            if (!reading && phones.canNotify(player)) phones.notifyMessage(player, from, text);
+            if (!reading && phones.canNotify(player)) phones.notifyMessage(player, sender, from, text);
         });
     }
 

@@ -35,8 +35,23 @@ public sealed interface PhonePage {
     record ListPage(String title, String back, String plus, List<Row> rows, String note, List<Button> buttons, String previous, String next)
         implements PhonePage {}
 
-    /** @param time ready to be shown. @param action what a tap on the message does */
-    record Line(UUID sender, String name, String text, String time, long image, String action) {}
+    /**
+     * @param sender null for what the phone itself says, like "Bob has joined"
+     * @param time   shown above the message; null if it came soon after the previous one
+     * @param status shown below our own message: whether it has been read; null for nothing
+     * @param action what a tap on the message does
+     */
+    record Line(UUID sender, String name, String text, String time, long image, String action, String status) {}
+
+    /**
+     * Who a chat is with, for its header.
+     *
+     * @param head   null for a group
+     * @param online null if it does not matter here
+     * @param call   what the button with a handset does, null for no button
+     * @param video  the same for the button with a camera
+     */
+    record Header(UUID head, Boolean online, String call, String video) {}
 
     /**
      * A chat, or comments to a post.
@@ -48,9 +63,10 @@ public sealed interface PhonePage {
      * @param names     show who has written each message
      * @param lines     from old to new
      * @param older     leads to the same chat with more messages, null if these are all
+     * @param header    null if this is not a chat: then there is only the title
      */
     record ChatPage(String title, String back, String details, String send, String hint, int maxLength, String attach, boolean names,
-                    List<Line> lines, String older) implements PhonePage {}
+                    List<Line> lines, String older, Header header) implements PhonePage {}
 
     record Thumbnail(long image, String action) {}
 
