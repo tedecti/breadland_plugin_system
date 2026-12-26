@@ -1,10 +1,10 @@
 plugins {
     id 'java'
-    id("xyz.jpenilla.run-paper") version "2.3.1"
+    id("xyz.jpenilla.run-paper") version "3.2.0"
 }
 
 group = 'me.tedecti'
-version = '2.0'
+version = '3.0'
 
 repositories {
     mavenCentral()
@@ -12,24 +12,41 @@ repositories {
         name = "papermc-repo"
         url = "https://repo.papermc.io/repository/maven-public/"
     }
+    maven {
+        name = "leafmc"
+        url = "https://maven.leafmc.one/snapshots/"
+        content { includeGroup 'cn.dreeam.leaf' }
+    }
+    maven {
+        name = "henkelmax"
+        url = "https://maven.maxhenkel.de/repository/public"
+        content { includeGroup 'de.maxhenkel.voicechat' }
+    }
 }
 
-// The plugin is compiled against the oldest supported version and checked against all of them
-// (see gradle/compat-check.gradle). Add a version here to support it.
-ext.supportedPaperVersions = ['1.21.8', '1.21.11']
+// The production server runs Leaf (a Paper fork). The plugin is compiled against the stable Paper API,
+// and gradle/compat-check.gradle checks it against every API listed here, Leaf's own included.
+ext.minecraftVersion = '26.3'
+ext.supportedApis = [
+    'Paper': "io.papermc.paper:paper-api:26.3.build.278-stable",
+    'Leaf' : "cn.dreeam.leaf:leaf-api:26.3.local-SNAPSHOT",
+]
+
+// Optional on the server: voices in phone calls
+ext.voicechatApi = "de.maxhenkel.voicechat:voicechat-api:2.6.27"
 
 dependencies {
-    compileOnly("io.papermc.paper:paper-api:${supportedPaperVersions.first()}-R0.1-SNAPSHOT")
+    compileOnly(voicechatApi)
+    compileOnly(supportedApis['Paper'])
 }
 
 tasks {
     runServer {
-        // ./gradlew runServer -PmcVersion=1.21.11 to try another supported version
-        minecraftVersion(project.findProperty('mcVersion') ?: supportedPaperVersions.first())
+        minecraftVersion(project.minecraftVersion)
     }
 }
 
-def targetJavaVersion = 21
+def targetJavaVersion = 25
 java {
     def javaVersion = JavaVersion.toVersion(targetJavaVersion)
     sourceCompatibility = javaVersion
@@ -56,11 +73,11 @@ processResources {
     }
 }
 
-// Builds the plugin and copies it into the local test server (server/plugins)
+// Builds the plugin and copies it into the local test server (server-leaf/plugins)
 tasks.register('deployToServer', Copy) {
     dependsOn jar
     from jar.archiveFile
-    into layout.projectDirectory.dir('server/plugins')
+    into layout.projectDirectory.dir('server-leaf/plugins')
     rename { 'BreadlandPlugin.jar' }
 }
 

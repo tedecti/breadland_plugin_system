@@ -28,14 +28,17 @@ public class ConfigManager {
         plugin.saveDefaultConfig();
         configs.put("config", plugin.getConfig());
         
-        // Load events config
-        File eventsFile = new File(plugin.getDataFolder(), "events.yml");
-        if (!eventsFile.exists()) {
-            plugin.saveResource("events.yml", false);
+        loadModuleConfig("events.yml");
+        loadModuleConfig("phone.yml");
+    }
+
+    private void loadModuleConfig(String name) {
+        File file = new File(plugin.getDataFolder(), name);
+        if (!file.exists()) {
+            plugin.saveResource(name, false);
         }
-        FileConfiguration eventsConfig = loadWithDefaults(eventsFile, "events.yml");
-        configs.put("events.yml", eventsConfig);
-        configFiles.put("events.yml", eventsFile);
+        configs.put(name, loadWithDefaults(file, name));
+        configFiles.put(name, file);
     }
 
     public FileConfiguration getConfig(String name) {

@@ -1,0 +1,462 @@
+package me.tedecti.phone;
+
+import java.io.File;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+/**
+ * Contacts, chats and messages in plugins/BreadlandPlugin/phone.db.
+ *
+ * <p>All SQL runs one by one on a thread of its own, see {@link #run}: the methods below must only be called
+ * from there. Each call is one transaction. Methods that act for a player check that the player is allowed to.</p>
+ */
+public class PhoneStore {
+    public record Person(UUID id, String name) {}
+
+    /** @param other the second player of a direct chat, null in a group; title is their name then */
+    public record Chat(long id, boolean group, String title, UUID owner, UUID other) {}
+
+    public record Summary(Chat chat, String lastSender, String lastText, long lastAt, int unread) {}
+
+    /**
+     * @param sender null for notes like "Steve вышел"
+     * @param image  id of a photo in PhoneMediaStore, 0 if there is none
+     */
+    public record Message(long id, UUID sender, String senderName, String text, long at, long image) {}
+
+    public enum Status { OK, NOT_FOUND, ALREADY, FULL, BLOCKED, BLOCKED_BY_YOU }
+
+    /** @param unread how many unread messages each recipient has now; those who have blocked the sender are left out */
+    public record Sent(Status status, Chat chat, Map<UUID, Integer> unread) {
+        static Sent failed(Status status) {
+            return new Sent(status, null, Map.of());
+        }
+    }
+
+    @FunctionalInterface
+    public interface Query<T> {
+        T run(PhoneStore store) throws SQLException;
+    }
+
+    private static final String[] SCHEMA = {
+        "CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, seen_at INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS players_name ON players (name)",
+        "CREATE TABLE IF NOT EXISTS contacts (owner TEXT NOT NULL, contact TEXT NOT NULL, PRIMARY KEY (owner, contact)) WITHOUT ROWID",
+        "CREATE TABLE IF NOT EXISTS blocks (owner TEXT NOT NULL, blocked TEXT NOT NULL, PRIMARY KEY (owner, blocked)) WITHOUT ROWID",
+        // direct_key: both ids of a direct chat in order, so that two players never get two chats
+        "CREATE TABLE IF NOT EXISTS chats (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, owner TEXT, direct_key TEXT UNIQUE)",
+        // since_id: a new member of a group does not see what was written before; read_id: the last message read
+        "CREATE TABLE IF NOT EXISTS members (chat INTEGER NOT NULL REFERENCES chats (id) ON DELETE CASCADE, player TEXT NOT NULL,"
+            + " since_id INTEGER NOT NULL, read_id INTEGER NOT NULL, PRIMARY KEY (chat, player)) WITHOUT ROWID",
+        "CREATE INDEX IF NOT EXISTS members_player ON members (player)",
+        "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL REFERENCES chats (id) ON DELETE CASCADE,"
+            + " sender TEXT, text TEXT NOT NULL, sent_at INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat, id)",
+    };
+
+    /** Changes since the first version, in order. PRAGMA user_version remembers how many versions the file has gone through. */
+    private static final String[][] UPGRADES = {
+        {},
+        {
+            // Pictures never change, so one is shared by a gallery, chats, posts and maps
+            "CREATE TABLE images (id INTEGER PRIMARY KEY AUTOINCREMENT, data BLOB NOT NULL)",
+            "ALTER TABLE messages ADD COLUMN image INTEGER",
+            "CREATE INDEX messages_image ON messages (image) WHERE image IS NOT NULL",
+            "CREATE TABLE photos (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, image INTEGER NOT NULL, taken_at INTEGER NOT NULL)",
+            "CREATE INDEX photos_owner ON photos (owner, id)",
+            "CREATE INDEX photos_image ON photos (image)",
+            "CREATE TABLE prints (map INTEGER PRIMARY KEY, image INTEGER NOT NULL)",
+            "CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, text TEXT NOT NULL, image INTEGER, posted_at INTEGER NOT NULL)",
+            "CREATE TABLE likes (post INTEGER NOT NULL REFERENCES posts (id) ON DELETE CASCADE, player TEXT NOT NULL, PRIMARY KEY (post, player)) WITHOUT ROWID",
+            "CREATE TABLE comments (id INTEGER PRIMARY KEY AUTOINCREMENT, post INTEGER NOT NULL REFERENCES posts (id) ON DELETE CASCADE,"
+                + " author TEXT NOT NULL, text TEXT NOT NULL, posted_at INTEGER NOT NULL)",
+            "CREATE INDEX comments_post ON comments (post, id)",
+        },
+        {
+            "CREATE TABLE calls (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, peer TEXT, title TEXT NOT NULL, chat INTEGER NOT NULL,"
+                + " kind TEXT NOT NULL, seconds INTEGER NOT NULL, called_at INTEGER NOT NULL)",
+            "CREATE INDEX calls_owner ON calls (owner, id)",
+        },
+        {
+            // Which posts a player has seen in the feed: they go down in it
+            "CREATE TABLE views (player TEXT NOT NULL, post INTEGER NOT NULL REFERENCES posts (id) ON DELETE CASCADE, seen_at INTEGER NOT NULL,"
+                + " PRIMARY KEY (player, post)) WITHOUT ROWID",
+            "CREATE INDEX views_post ON views (post)",
+            "CREATE INDEX posts_posted ON posts (posted_at)",
+            "CREATE INDEX likes_player ON likes (player)",
+            "CREATE INDEX comments_author ON comments (author)",
+        },
+    };
+
+    private static final int KEPT_CALLS = 100;
+    private static final String IS_UNREAD = "m.id > me.read_id AND m.sender IS NOT NULL AND m.sender <> me.player"
+        + " AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.owner = me.player AND b.blocked = m.sender)";
+
+    private final Logger logger;
+    private final ExecutorService executor;
+    private final PhoneMediaStore media = new PhoneMediaStore(this);
+    private Connection connection;
+
+    public PhoneStore(File file, Logger logger) {
+        this.logger = logger;
+        this.executor = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "breadland-phone-db"));
+        try {
+            file.getParentFile().mkdirs();
+            connection = DriverManager.getConnection("jdbc:sqlite:" + file.getAbsolutePath());
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("PRAGMA journal_mode = WAL");
+                statement.execute("PRAGMA foreign_keys = ON");
+                for (String sql : SCHEMA) {
+                    statement.execute(sql);
+                }
+            }
+            connection.setAutoCommit(false);
+            upgrade();
+        } catch (SQLException e) {
+            logger.log(Level.SEVERE, "Could not open " + file + ", chats and contacts on phones will not work", e);
+            closeConnection();
+        }
+    }
+
+    private void upgrade() throws SQLException {
+        int version = first(row -> row.getInt(1), "PRAGMA user_version");
+        for (int next = version; next < UPGRADES.length; next++) {
+            for (String sql : UPGRADES[next]) {
+                update(sql);
+            }
+        }
+        update("PRAGMA user_version = " + Math.max(version, UPGRADES.length));
+        connection.commit();
+    }
+
+    /** Photos and the blog, in the same file. */
+    public PhoneMediaStore media() {
+        return media;
+    }
+
+    public boolean isOpen() {
+        return connection != null;
+    }
+
+    /** Runs a query on the database thread. onDone gets the result there; it is not called if the query fails. */
+    public <T> void run(Query<T> query, Consumer<T> onDone) {
+        if (!isOpen()) return;
+        try {
+            executor.execute(() -> {
+                T result;
+                try {
+                    result = query.run(this);
+                    connection.commit();
+                } catch (SQLException | RuntimeException e) {
+                    logger.log(Level.SEVERE, "A phone database query failed", e);
+                    try {
+                        connection.rollback();
+                    } catch (SQLException rollback) {
+                        logger.log(Level.SEVERE, "Could not roll it back", rollback);
+                    }
+                    return;
+                }
+                onDone.accept(result);
+            });
+        } catch (RejectedExecutionException ignored) {
+            // The server is stopping
+        }
+    }
+
+    /** Finishes the queries already asked for, then closes the file. */
+    public void close() {
+        executor.shutdown();
+        try {
+            if (!executor.awaitTermination(10, TimeUnit.SECONDS)) {
+                logger.warning("The phone database is still busy, closing it anyway");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        closeConnection();
+    }
+
+    private void closeConnection() {
+        if (connection == null) return;
+        try {
+            connection.close();
+        } catch (SQLException e) {
+            logger.log(Level.WARNING, "Could not close the phone database", e);
+        }
+        connection = null;
+    }
+
+    // --- Players ---
+
+    public void savePlayer(UUID id, String name) throws SQLException {
+        update("INSERT INTO players VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name, seen_at = excluded.seen_at",
+            id, name, System.currentTimeMillis());
+    }
+
+    /** If a name has passed from one player to another, the one who was here last has it. */
+    public Person findPlayer(String name) throws SQLException {
+        return first(PERSON, "SELECT id, name FROM players WHERE name = ? ORDER BY seen_at DESC LIMIT 1", name);
+    }
+
+    public Person getPlayer(UUID id) throws SQLException {
+        return first(PERSON, "SELECT id, name FROM players WHERE id = ?", id);
+    }
+
+    // --- Contacts and blocks ---
+
+    public List<Person> getContacts(UUID owner) throws SQLException {
+        return list(PERSON, "SELECT p.id, p.name FROM contacts c JOIN players p ON p.id = c.contact WHERE c.owner = ? ORDER BY p.name", owner);
+    }
+
+    public boolean isContact(UUID owner, UUID other) throws SQLException {
+        return exists("SELECT 1 FROM contacts WHERE owner = ? AND contact = ?", owner, other);
+    }
+
+    public Status addContact(UUID owner, UUID other) throws SQLException {
+        if (owner.equals(other) || getPlayer(other) == null) return Status.NOT_FOUND;
+        return update("INSERT OR IGNORE INTO contacts VALUES (?, ?)", owner, other) == 0 ? Status.ALREADY : Status.OK;
+    }
+
+    public void removeContact(UUID owner, UUID other) throws SQLException {
+        update("DELETE FROM contacts WHERE owner = ? AND contact = ?", owner, other);
+    }
+
+    public boolean isBlocked(UUID owner, UUID other) throws SQLException {
+        return exists("SELECT 1 FROM blocks WHERE owner = ? AND blocked = ?", owner, other);
+    }
+
+    public void setBlocked(UUID owner, UUID other, boolean blocked) throws SQLException {
+        if (!blocked) update("DELETE FROM blocks WHERE owner = ? AND blocked = ?", owner, other);
+        else if (!owner.equals(other) && getPlayer(other) != null) update("INSERT OR IGNORE INTO blocks VALUES (?, ?)", owner, other);
+    }
+
+    // --- Chats ---
+
+    /** The chat of two players, created on first use. */
+    public Chat openDirectChat(UUID player, UUID other) throws SQLException {
+        if (player.equals(other) || getPlayer(other) == null) return null;
+        String key = player.compareTo(other) < 0 ? player + ":" + other : other + ":" + player;
+        if (update("INSERT OR IGNORE INTO chats (direct_key) VALUES (?)", key) > 0) {
+            long id = lastId();
+            addMember(id, player, 0);
+            addMember(id, other, 0);
+        }
+        return getChat(player, first(row -> row.getLong(1), "SELECT id FROM chats WHERE direct_key = ?", key));
+    }
+
+    /** @return null if there is no such chat or the player is not in it */
+    public Chat getChat(UUID player, long id) throws SQLException {
+        return first(PhoneStore::chat, CHAT_SELECT + " WHERE me.player = ? AND c.id = ?", player, id);
+    }
+
+    private static final String CHAT_COLUMNS = "c.id AS chat_id, c.direct_key IS NULL AS is_group, COALESCE(c.title, p.name, '?') AS chat_title, c.owner AS chat_owner, o.player AS other";
+    private static final String CHAT_JOINS = " FROM members me JOIN chats c ON c.id = me.chat"
+        + " LEFT JOIN members o ON c.direct_key IS NOT NULL AND o.chat = c.id AND o.player <> me.player"
+        + " LEFT JOIN players p ON p.id = o.player";
+    private static final String CHAT_SELECT = "SELECT " + CHAT_COLUMNS + CHAT_JOINS;
+
+    private static Chat chat(ResultSet row) throws SQLException {
+        return new Chat(row.getLong("chat_id"), row.getBoolean("is_group"), row.getString("chat_title"),
+            uuid(row.getString("chat_owner")), uuid(row.getString("other")));
+    }
+
+    /** Chats with messages, the latest first. */
+    public List<Summary> getChats(UUID player, boolean onlyUnread, int limit, int offset) throws SQLException {
+        String unread = "(SELECT COUNT(*) FROM messages m WHERE m.chat = c.id AND " + IS_UNREAD + ")";
+        return list(row -> new Summary(chat(row), row.getString("sender_name"), row.getString("text"), row.getLong("sent_at"), row.getInt("unread")),
+            "SELECT " + CHAT_COLUMNS + ", s.name AS sender_name, CASE WHEN l.image IS NOT NULL AND l.text = '' THEN 'Фото' ELSE l.text END AS text, l.sent_at, " + unread + " AS unread" + CHAT_JOINS
+                + " JOIN messages l ON l.id = (SELECT MAX(id) FROM messages WHERE chat = c.id AND id > me.since_id)"
+                + " LEFT JOIN players s ON s.id = l.sender"
+                + " WHERE me.player = ?" + (onlyUnread ? " AND " + unread + " > 0" : "")
+                + " ORDER BY l.id DESC LIMIT ? OFFSET ?", player, limit, offset);
+    }
+
+    /** The last messages the player can see, from old to new. */
+    public List<Message> getMessages(UUID player, long chat, int limit) throws SQLException {
+        return list(row -> new Message(row.getLong("id"), uuid(row.getString("sender")), row.getString("name"), row.getString("text"), row.getLong("sent_at"), row.getLong("image")),
+            "SELECT m.id, m.sender, p.name, m.text, m.sent_at, m.image FROM messages m JOIN members me ON me.chat = m.chat AND me.player = ?"
+                + " LEFT JOIN players p ON p.id = m.sender WHERE m.chat = ? AND m.id > me.since_id ORDER BY m.id DESC LIMIT ?",
+            player, chat, limit).reversed();
+    }
+
+    public void markRead(UUID player, long chat) throws SQLException {
+        update("UPDATE members SET read_id = COALESCE((SELECT MAX(id) FROM messages WHERE chat = ?), read_id) WHERE chat = ? AND player = ?", chat, chat, player);
+    }
+
+    public int countUnread(UUID player) throws SQLException {
+        return first(row -> row.getInt(1), "SELECT COUNT(*) FROM members me JOIN messages m ON m.chat = me.chat WHERE me.player = ? AND " + IS_UNREAD, player);
+    }
+
+    /** @param image a photo to send, 0 if there is none */
+    public Sent send(UUID sender, long chatId, String text, long image) throws SQLException {
+        Chat chat = getChat(sender, chatId);
+        if (chat == null) return Sent.failed(Status.NOT_FOUND);
+        if (!chat.group()) {
+            if (isBlocked(sender, chat.other())) return Sent.failed(Status.BLOCKED_BY_YOU);
+            if (isBlocked(chat.other(), sender)) return Sent.failed(Status.BLOCKED);
+        }
+
+        update("INSERT INTO messages (chat, sender, text, sent_at, image) VALUES (?, ?, ?, ?, ?)", chatId, sender, text, System.currentTimeMillis(), image == 0 ? null : image);
+        markRead(sender, chatId);
+
+        Map<UUID, Integer> unread = new LinkedHashMap<>();
+        for (Person member : getMembers(chatId)) {
+            if (!member.id().equals(sender) && !isBlocked(member.id(), sender)) unread.put(member.id(), countUnread(member.id()));
+        }
+        return new Sent(Status.OK, chat, unread);
+    }
+
+    // --- Calls ---
+
+    public enum CallKind { OUTGOING, INCOMING, MISSED, UNANSWERED }
+
+    /** @param peer null for a call in a group */
+    public record CallRecord(UUID peer, String title, long chat, CallKind kind, int seconds, long at) {}
+
+    public void addCall(UUID owner, UUID peer, String title, long chat, CallKind kind, int seconds) throws SQLException {
+        update("INSERT INTO calls (owner, peer, title, chat, kind, seconds, called_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            owner, peer, title, chat, kind.name(), seconds, System.currentTimeMillis());
+        update("DELETE FROM calls WHERE owner = ? AND id <= (SELECT id FROM calls WHERE owner = ? ORDER BY id DESC LIMIT 1 OFFSET ?)", owner, owner, KEPT_CALLS);
+    }
+
+    /** The latest first. */
+    public List<CallRecord> getCalls(UUID owner, int limit, int offset) throws SQLException {
+        return list(row -> new CallRecord(uuid(row.getString("peer")), row.getString("title"), row.getLong("chat"), CallKind.valueOf(row.getString("kind")),
+                row.getInt("seconds"), row.getLong("called_at")),
+            "SELECT * FROM calls WHERE owner = ? ORDER BY id DESC LIMIT ? OFFSET ?", owner, limit, offset);
+    }
+
+    // --- Groups ---
+
+    public Chat createGroup(UUID owner, String title) throws SQLException {
+        update("INSERT INTO chats (title, owner) VALUES (?, ?)", title, owner);
+        long id = lastId();
+        addMember(id, owner, 0);
+        note(id, "Группа создана");
+        return getChat(owner, id);
+    }
+
+    public List<Person> getMembers(long chat) throws SQLException {
+        return list(PERSON, "SELECT p.id, p.name FROM members m JOIN players p ON p.id = m.player WHERE m.chat = ? ORDER BY p.name", chat);
+    }
+
+    public Status addToGroup(UUID actor, long chatId, UUID target, int maxMembers) throws SQLException {
+        Chat chat = getChat(actor, chatId);
+        Person person = getPlayer(target);
+        if (chat == null || !chat.group() || person == null) return Status.NOT_FOUND;
+        if (isBlocked(target, actor)) return Status.BLOCKED;
+        List<Person> members = getMembers(chatId);
+        if (members.contains(person)) return Status.ALREADY;
+        if (members.size() >= maxMembers) return Status.FULL;
+
+        addMember(chatId, target, first(row -> row.getLong(1), "SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat = ?", chatId));
+        note(chatId, "В группе: " + person.name());
+        return Status.OK;
+    }
+
+    /** Leaving by oneself, or being removed by the owner. A group without members is deleted. */
+    public Status removeFromGroup(UUID actor, long chatId, UUID target) throws SQLException {
+        Chat chat = getChat(actor, chatId);
+        Person person = getPlayer(target);
+        if (chat == null || !chat.group() || person == null) return Status.NOT_FOUND;
+        if (!actor.equals(target) && !actor.equals(chat.owner())) return Status.NOT_FOUND;
+        if (update("DELETE FROM members WHERE chat = ? AND player = ?", chatId, target) == 0) return Status.NOT_FOUND;
+
+        List<Person> left = getMembers(chatId);
+        if (left.isEmpty()) {
+            List<Long> images = list(row -> row.getLong(1), "SELECT DISTINCT image FROM messages WHERE chat = ? AND image IS NOT NULL", chatId);
+            update("DELETE FROM chats WHERE id = ?", chatId);
+            for (long image : images) media.deleteUnused(image);
+            return Status.OK;
+        }
+        note(chatId, "Больше не в группе: " + person.name());
+        if (target.equals(chat.owner())) {
+            // Whoever has been in the group longest
+            update("UPDATE chats SET owner = (SELECT player FROM members WHERE chat = ? ORDER BY since_id LIMIT 1) WHERE id = ?", chatId, chatId);
+        }
+        return Status.OK;
+    }
+
+    private void addMember(long chat, UUID player, long sinceId) throws SQLException {
+        update("INSERT INTO members VALUES (?, ?, ?, ?)", chat, player, sinceId, sinceId);
+    }
+
+    private void note(long chat, String text) throws SQLException {
+        update("INSERT INTO messages (chat, sender, text, sent_at) VALUES (?, NULL, ?, ?)", chat, text, System.currentTimeMillis());
+    }
+
+    /** Ids of the given people; handy to filter one list by another. */
+    public static Set<UUID> ids(List<Person> people) {
+        Set<UUID> result = new HashSet<>();
+        people.forEach(person -> result.add(person.id()));
+        return result;
+    }
+
+    // --- JDBC ---
+
+    @FunctionalInterface
+    interface RowReader<T> {
+        T read(ResultSet row) throws SQLException;
+    }
+
+    private static final RowReader<Person> PERSON = row -> new Person(uuid(row.getString("id")), row.getString("name"));
+
+    static UUID uuid(String value) {
+        return value == null ? null : UUID.fromString(value);
+    }
+
+    private PreparedStatement prepare(String sql, Object... values) throws SQLException {
+        PreparedStatement statement = connection.prepareStatement(sql);
+        for (int i = 0; i < values.length; i++) {
+            statement.setObject(i + 1, values[i] instanceof UUID id ? id.toString() : values[i]);
+        }
+        return statement;
+    }
+
+    int update(String sql, Object... values) throws SQLException {
+        try (PreparedStatement statement = prepare(sql, values)) {
+            return statement.executeUpdate();
+        }
+    }
+
+    long lastId() throws SQLException {
+        return first(row -> row.getLong(1), "SELECT last_insert_rowid()");
+    }
+
+    <T> List<T> list(RowReader<T> reader, String sql, Object... values) throws SQLException {
+        try (PreparedStatement statement = prepare(sql, values); ResultSet rows = statement.executeQuery()) {
+            List<T> result = new ArrayList<>();
+            while (rows.next()) {
+                result.add(reader.read(rows));
+            }
+            return result;
+        }
+    }
+
+    <T> T first(RowReader<T> reader, String sql, Object... values) throws SQLException {
+        List<T> result = list(reader, sql, values);
+        return result.isEmpty() ? null : result.getFirst();
+    }
+
+    boolean exists(String sql, Object... values) throws SQLException {
+        return first(row -> true, sql, values) != null;
+    }
+}

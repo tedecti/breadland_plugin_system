@@ -1,8 +1,8 @@
-// Checks that the plugin works on every supported Paper version, not only the one it is compiled against.
+// Checks that the plugin works on every supported server API, not only the one it is compiled against.
 //
-// For each version in `supportedPaperVersions`:
-//   compileAgainst<Version> - compiles the sources against that Paper API (source compatibility)
-//   checkBinary<Version>    - checks that every Bukkit/Paper/Adventure class, method and field the built
+// For each API in `supportedApis`:
+//   compileAgainst<Name>   - compiles the sources against that API (source compatibility)
+//   checkBinary<Name>      - checks that every Bukkit/Paper/Adventure class, method and field the built
 //                             plugin uses exists in that API (binary compatibility: what actually runs)
 // Both run as part of `./gradlew check` (and so `./gradlew build`).
 
@@ -18,7 +18,7 @@ import java.util.zip.ZipFile
 
 buildscript {
     repositories { mavenCentral() }
-    dependencies { classpath 'org.ow2.asm:asm:9.7.1' }
+    dependencies { classpath 'org.ow2.asm:asm:9.9' }
 }
 
 // Packages that come from the server at runtime; everything else is the plugin itself or the JDK
@@ -144,28 +144,28 @@ def collectUsages = { File classesDir ->
 
 def checkTasks = []
 
-supportedPaperVersions.each { String paperVersion ->
-    String suffix = paperVersion.replace('.', '_')
-    def configuration = configurations.create("paperApi${suffix}")
-    dependencies.add(configuration.name, "io.papermc.paper:paper-api:${paperVersion}-R0.1-SNAPSHOT")
+supportedApis.each { String apiName, String coordinates ->
+    def configuration = configurations.create("serverApi${apiName}")
+    dependencies.add(configuration.name, coordinates)
+    dependencies.add(configuration.name, voicechatApi)
 
-    def compileTask = tasks.register("compileAgainst${suffix}", JavaCompile) {
+    def compileTask = tasks.register("compileAgainst${apiName}", JavaCompile) {
         group = 'verification'
-        description = "Compiles the plugin against Paper API ${paperVersion}"
+        description = "Compiles the plugin against the ${apiName} API"
         source = sourceSets.main.java
         classpath = configuration
-        destinationDirectory = layout.buildDirectory.dir("compat/${paperVersion}/classes")
+        destinationDirectory = layout.buildDirectory.dir("compat/${apiName}/classes")
         options.encoding = 'UTF-8'
-        options.release = 21
+        options.release = 25
     }
 
-    def binaryTask = tasks.register("checkBinary${suffix}") {
+    def binaryTask = tasks.register("checkBinary${apiName}") {
         group = 'verification'
-        description = "Checks that the built plugin only uses API present in Paper ${paperVersion}"
+        description = "Checks that the built plugin only uses API present in ${apiName}"
         dependsOn tasks.named('classes')
         inputs.files(configuration)
         inputs.files(sourceSets.main.output.classesDirs)
-        def marker = layout.buildDirectory.file("compat/${paperVersion}/binary-ok")
+        def marker = layout.buildDirectory.file("compat/${apiName}/binary-ok")
         outputs.file(marker)
 
         doLast {
@@ -185,12 +185,12 @@ supportedPaperVersions.each { String paperVersion ->
             }
 
             if (!problems.isEmpty()) {
-                throw new GradleException("Plugin is not compatible with Paper ${paperVersion}:\n  " + problems.sort().join('\n  '))
+                throw new GradleException("Plugin is not compatible with ${apiName}:\n  " + problems.sort().join('\n  '))
             }
             def file = marker.get().asFile
             file.parentFile.mkdirs()
             file.text = "ok\n"
-            logger.lifecycle("Paper ${paperVersion}: compatible")
+            logger.lifecycle("${apiName}: compatible")
         }
     }
 
@@ -199,7 +199,7 @@ supportedPaperVersions.each { String paperVersion ->
 
 tasks.register('checkCompat') {
     group = 'verification'
-    description = 'Checks the plugin against every supported Paper version'
+    description = 'Checks the plugin against every supported server API'
     dependsOn checkTasks
 }
 

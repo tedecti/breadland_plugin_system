@@ -1,0 +1,81 @@
+package me.tedecti.phone;
+
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * What a screen of the phone shows, without saying how: the client mod draws it on the phone in the hand.
+ * Actions are click paths, see PhoneSocial; null means "nothing here". Photos are numbers of images, 0 is none.
+ */
+public sealed interface PhonePage {
+    /** @param destructive drawn in red */
+    record Button(String label, String action, boolean destructive) {}
+
+    /**
+     * @param head   whose head to show; null for a group
+     * @param unread shown as a red badge if above zero
+     * @param online null if it does not matter here
+     */
+    record Row(UUID head, String title, String subtitle, String side, int unread, Boolean online, String action) {}
+
+    record HomePage() implements PhonePage {}
+
+    record SettingsPage() implements PhonePage {}
+
+    /** An app that is not ready yet. */
+    record SoonPage(String app, String title) implements PhonePage {}
+
+    /** The viewfinder: the mod takes the photo itself and sends it here. */
+    record CameraPage() implements PhonePage {}
+
+    /** The lock screen: the latest unread chats. */
+    record LockPage(List<Row> notifications) implements PhonePage {}
+
+    /** @param plus where the "+" in the corner leads */
+    record ListPage(String title, String back, String plus, List<Row> rows, String note, List<Button> buttons, String previous, String next)
+        implements PhonePage {}
+
+    /** @param time ready to be shown. @param action what a tap on the message does */
+    record Line(UUID sender, String name, String text, String time, long image, String action) {}
+
+    /**
+     * A chat, or comments to a post.
+     *
+     * @param details   where the title leads
+     * @param send      what to do with a typed text
+     * @param hint      what the empty text field says
+     * @param attach    where the button for photos leads
+     * @param names     show who has written each message
+     * @param lines     from old to new
+     * @param older     leads to the same chat with more messages, null if these are all
+     */
+    record ChatPage(String title, String back, String details, String send, String hint, int maxLength, String attach, boolean names,
+                    List<Line> lines, String older) implements PhonePage {}
+
+    record Thumbnail(long image, String action) {}
+
+    record GridPage(String title, String back, String plus, List<Thumbnail> photos, String note, String previous, String next) implements PhonePage {}
+
+    /** One photo with up to four buttons below. */
+    record PhotoPage(String title, String back, long image, String note, List<Button> buttons, String previous, String next) implements PhonePage {}
+
+    /**
+     * One post of the blog. @param time ready to be shown. @param canDelete whether to show the button for it.
+     * @param label why it is in the feed, null for nothing
+     */
+    record Entry(PhoneMediaStore.Post post, String time, boolean canDelete, String label) {}
+
+    /**
+     * A post in the feed, with its neighbours: the mod shows them while the post is swiped away.
+     *
+     * @param previous the post above, null at the top of the feed
+     * @param next     the post below, null at its end
+     * @param up       where a swipe down leads: the post above, or the feed made anew; null for nowhere
+     * @param down     where a swipe up leads, null for nowhere
+     */
+    record PostPage(Entry post, Entry previous, Entry next, String up, String down) implements PhonePage {}
+
+    /** @param text what is wrong, usually. @param submit what to do with a typed text */
+    record InputPage(String title, String text, String label, int maxLength, String initial, String submitLabel, String submit, String back)
+        implements PhonePage {}
+}

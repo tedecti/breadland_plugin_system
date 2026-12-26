@@ -1,9 +1,11 @@
 name: BreadlandPlugin
 version: '${version}'
 main: me.tedecti.BreadlandPlugin
-api-version: '1.21'
+api-version: '26.3'
 authors: [tedecti]
 description: A modular plugin for server events and features
+
+softdepend: [voicechat]
 
 commands:
   deathnote:
@@ -11,6 +13,10 @@ commands:
     usage: /deathnote <give|revoke|eyes|list|dummy|reload> [player]
     aliases: [dn]
     permission: breadland.deathnote.create
+  phone:
+    description: Phone management
+    usage: /phone <give|reload> [player]
+    permission: breadland.phone.admin
   godvanish:
     description: Makes you invisible to everyone except one player
     usage: /godvanish <player>
@@ -25,6 +31,12 @@ permissions:
     default: op
   breadland.deathnote.identify:
     description: Allows identifying Death Notes
+    default: op
+  breadland.phone.admin:
+    description: Allows giving phones and reloading phone.yml
+    default: op
+  breadland.phone.moderate:
+    description: Allows deleting blog posts of other players
     default: op
   breadland.godvanish:
     description: Allows using GodVanish command

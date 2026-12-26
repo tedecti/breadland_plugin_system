@@ -1,0 +1,182 @@
+package me.tedecti.phone;
+
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * What the plugin and the client mod (breadland_phone_mod) tell each other. The other half is in the mod, in
+ * {@code me.tedecti.phone.net.Protocol}, the description is in its PROTOCOL.md. Numbers are big-endian, a text is a
+ * byte with its length and UTF-8.
+ */
+final class ModProtocol {
+    static final int VERSION = 4;
+    static final String CONTROL = "breadland:phone";
+    static final String VIDEO = "breadland:video";
+    static final int MAX_JPEG = 30_000;
+
+    static final byte SCREEN = 0x04;
+    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, FRAME = 0x10, ACK = 0x11;
+    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23;
+
+    /** From the mod. */
+    sealed interface Message {}
+
+    record Hello(int version, String mod) implements Message {}
+
+    record Frame(int call, int number, long capturedAt, byte[] jpeg) implements Message {}
+
+    record Ack(int call, UUID sender, int number) implements Message {}
+
+    record Open() implements Message {}
+
+    record Close() implements Message {}
+
+    /** @param input what was typed, null if there was no text field */
+    record Click(String path, String input) implements Message {}
+
+    record Photo(byte[] jpeg) implements Message {}
+
+    /** @param camera the order of {@link PhoneCalls.Camera}, the same in the mod */
+    record Peer(UUID id, String name, boolean streams, boolean muted, int camera) {}
+
+    /** Everything about a call except for its time. Sent again only when it changes. */
+    record Call(int id, boolean send, int width, int height, int fps, int kbps, boolean muted, int camera, String title, List<Peer> peers) {}
+
+    private ModProtocol() {}
+
+    // --- To the mod ---
+
+    static byte[] hello(boolean accepted, String plugin) {
+        byte[] text = text(plugin);
+        return ByteBuffer.allocate(5 + text.length).put(HELLO).putShort((short) VERSION).put((byte) (accepted ? 1 : 0)).put((byte) text.length).put(text).array();
+    }
+
+    static byte[] call(Call call, int seconds) {
+        ByteBuffer out = ByteBuffer.allocate(300 + call.peers.size() * 300);
+        out.put(CALL).putInt(call.id).put((byte) ((call.send ? 1 : 0) | (call.muted ? 2 : 0))).put((byte) call.camera)
+            .putShort((short) call.width).putShort((short) call.height).put((byte) call.fps).putShort((short) call.kbps).putInt(seconds);
+        put(out, call.title);
+        out.put((byte) call.peers.size());
+        for (Peer peer : call.peers) {
+            out.putLong(peer.id.getMostSignificantBits()).putLong(peer.id.getLeastSignificantBits());
+            put(out, peer.name);
+            out.put((byte) ((peer.streams ? 1 : 0) | (peer.muted ? 2 : 0))).put((byte) peer.camera);
+        }
+        byte[] result = new byte[out.position()];
+        out.flip().get(result);
+        return result;
+    }
+
+    static byte[] callEnd() {
+        return new byte[]{CALL_END};
+    }
+
+    static byte[] screenOff() {
+        return new byte[]{SCREEN_OFF};
+    }
+
+    /** @param file JPEG or PNG as it is kept in the database */
+    static byte[] image(long id, byte[] file) {
+        return ByteBuffer.allocate(9 + file.length).put(IMAGE).putLong(id).put(file).array();
+    }
+
+    static byte[] frame(Frame frame, UUID sender) {
+        return ByteBuffer.allocate(33 + frame.jpeg.length).put(FRAME).putInt(frame.call).putLong(sender.getMostSignificantBits())
+            .putLong(sender.getLeastSignificantBits()).putInt(frame.number).putLong(frame.capturedAt).put(frame.jpeg).array();
+    }
+
+    /** @param kbps how much the viewers can take now */
+    static byte[] ack(int call, int number, int kbps) {
+        return ByteBuffer.allocate(11).put(ACK).putInt(call).putInt(number).putShort((short) kbps).array();
+    }
+
+    // --- From the mod: can be anything ---
+
+    /** @return null if it is broken or unknown */
+    static Message read(byte[] data) {
+        ByteBuffer in = ByteBuffer.wrap(data);
+        try {
+            return switch (in.get()) {
+                case HELLO -> {
+                    int version = in.getShort() & 0xFFFF;
+                    byte[] text = new byte[in.get() & 0xFF];
+                    in.get(text);
+                    yield new Hello(version, new String(text, StandardCharsets.UTF_8));
+                }
+                case FRAME -> {
+                    int call = in.getInt(), number = in.getInt();
+                    long capturedAt = in.getLong();
+                    if (in.remaining() > MAX_JPEG) yield null;
+                    byte[] jpeg = new byte[in.remaining()];
+                    in.get(jpeg);
+                    yield new Frame(call, number, capturedAt, jpeg);
+                }
+                case ACK -> new Ack(in.getInt(), new UUID(in.getLong(), in.getLong()), in.getInt());
+                case OPEN -> new Open();
+                case CLOSE -> new Close();
+                case CLICK -> new Click(longText(in), longText(in));
+                case PHOTO -> {
+                    if (in.remaining() > MAX_JPEG) yield null;
+                    byte[] jpeg = new byte[in.remaining()];
+                    in.get(jpeg);
+                    yield new Photo(jpeg);
+                }
+                default -> null;
+            };
+        } catch (BufferUnderflowException e) {
+            return null;
+        }
+    }
+
+    private static String longText(ByteBuffer in) {
+        int length = in.getShort() & 0xFFFF;
+        if (length == 0xFFFF) return null;
+        if (length > in.remaining()) throw new BufferUnderflowException();
+        byte[] text = new byte[length];
+        in.get(text);
+        return new String(text, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Whether it is a JPEG of exactly this size. Only the headers are looked through: it is cheap enough for the main
+     * thread, and a picture of a huge size does not get to other players.
+     */
+    static boolean isJpeg(byte[] data, int width, int height) {
+        if (data.length < 4 || (data[0] & 0xFF) != 0xFF || (data[1] & 0xFF) != 0xD8) return false;
+        boolean sized = false;
+        int at = 2;
+        while (at + 4 <= data.length) {
+            if ((data[at] & 0xFF) != 0xFF) return false;
+            int marker = data[at + 1] & 0xFF;
+            int length = (data[at + 2] & 0xFF) << 8 | data[at + 3] & 0xFF;
+            if (length < 2) return false;
+            // The pixels begin: everything needed must have been there already
+            if (marker == 0xDA) return sized;
+            // Ordinary (baseline) pictures only, one size
+            if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+                if (marker != 0xC0 || sized || at + 9 > data.length) return false;
+                if (((data[at + 5] & 0xFF) << 8 | data[at + 6] & 0xFF) != height || ((data[at + 7] & 0xFF) << 8 | data[at + 8] & 0xFF) != width) return false;
+                sized = true;
+            }
+            at += 2 + length;
+        }
+        return false;
+    }
+
+    private static void put(ByteBuffer out, String value) {
+        byte[] text = text(value);
+        out.put((byte) text.length).put(text);
+    }
+
+    private static byte[] text(String value) {
+        byte[] text = value.getBytes(StandardCharsets.UTF_8);
+        if (text.length <= 200) return text;
+        // Not in the middle of a letter
+        int end = 200;
+        while ((text[end] & 0xC0) == 0x80) end--;
+        return java.util.Arrays.copyOf(text, end);
+    }
+}

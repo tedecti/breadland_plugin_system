@@ -1,0 +1,563 @@
+package me.tedecti.phone;
+
+import me.tedecti.BreadlandPlugin;
+import me.tedecti.phone.PhonePage.Button;
+import me.tedecti.phone.PhonePage.ChatPage;
+import me.tedecti.phone.PhonePage.InputPage;
+import me.tedecti.phone.PhonePage.ListPage;
+import me.tedecti.phone.PhonePage.LockPage;
+import me.tedecti.phone.PhonePage.Row;
+import me.tedecti.phone.PhoneStore.Chat;
+import me.tedecti.phone.PhoneStore.Message;
+import me.tedecti.phone.PhoneStore.Person;
+import me.tedecti.phone.PhoneStore.Sent;
+import me.tedecti.phone.PhoneStore.Status;
+import me.tedecti.phone.PhoneStore.Summary;
+import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.entity.Player;
+
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.LongPredicate;
+
+/**
+ * Chats, groups and contacts: what their screens contain and what the buttons on them do.
+ *
+ * <p>Screens (a trailing number is the page, or the scroll in a chat): lock, app/messages, app/contacts, newchat,
+ * chat/&lt;id&gt;, compose/&lt;id&gt;, newgroup, addcontact, online, contact/&lt;uuid&gt;, group/&lt;id&gt;, groupadd/&lt;id&gt;,
+ * member/&lt;id&gt;/&lt;uuid&gt;, leaving/&lt;id&gt;.</p>
+ */
+public class PhoneSocial {
+    private static final Set<String> SCREENS = Set.of("newcall", "newchat", "chat", "compose", "newgroup", "addcontact", "online",
+        "contact", "group", "groupadd", "member", "leaving");
+    private static final String CHATS = "app/messages";
+    private static final String CONTACTS = "app/contacts";
+    private static final String CALLS = "app/calls";
+    private static final int MAX_GROUP_TITLE = 24;
+    private static final int MAX_NAME = 16;
+    static final int ROWS_ON_PAGE = 30;
+    private static final int MESSAGES_ON_PAGE = 60;
+    /** A message to a client has a limit of a megabyte. */
+    private static final int MAX_PAGES = 4;
+    private static final int LOCK_NOTIFICATIONS = 3;
+
+    /** What to say above the content of a screen (an error, usually) and what to leave in its text field. */
+    public record Notice(String text, String input) {
+        public static final Notice NONE = new Notice("", "");
+
+        static Notice of(String text) {
+            return new Notice(text, "");
+        }
+    }
+
+    /** Things of the main thread that database queries need. */
+    record Viewer(UUID id, String name, Map<UUID, String> online, boolean moderator) {}
+
+    private record Callee(Person person, boolean blocked) {}
+
+    private record Party(Chat chat, List<UUID> members) {}
+
+    /** @param page null if there is nothing to show. @param images files of the photos the mod does not have yet */
+    private record Loaded(PhonePage page, Map<Long, byte[]> images, int unread) {}
+
+    private final BreadlandPlugin plugin;
+    private final PhoneManager phones;
+    private final PhoneStore store;
+    private final PhoneMedia media;
+    private final Map<UUID, Long> lastSent = new HashMap<>();
+    private int maxLength;
+    private int maxMembers;
+    private long cooldownMillis;
+
+    PhoneSocial(BreadlandPlugin plugin, PhoneManager phones, PhoneStore store, PhonePrinter printer) {
+        this.plugin = plugin;
+        this.phones = phones;
+        this.store = store;
+        this.media = new PhoneMedia(phones, this, printer);
+    }
+
+    public void load(FileConfiguration config) {
+        maxLength = Math.clamp(config.getInt("chat.max-length"), 1, 1000);
+        maxMembers = Math.max(2, config.getInt("chat.max-group-members"));
+        cooldownMillis = config.getLong("chat.cooldown-millis");
+        media.load(config);
+    }
+
+    // --- Players come and go ---
+
+    public void onJoin(Player player) {
+        UUID id = player.getUniqueId();
+        String name = player.getName();
+        query(db -> {
+            db.savePlayer(id, name);
+            return db.countUnread(id);
+        }, unread -> {
+            if (!player.isOnline()) return;
+            phones.setUnread(player, unread);
+            if (unread == 0) return;
+            // Right after joining the message would drown among the others
+            plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+                int now = phones.getUnread(player);
+                if (player.isOnline() && now > 0 && phones.canNotify(player)) {
+                    phones.sendMessage(player, "missed", "%count%", String.valueOf(now));
+                }
+            }, 60L);
+        });
+    }
+
+    public void onQuit(Player player) {
+        lastSent.remove(player.getUniqueId());
+        media.forget(player.getUniqueId());
+    }
+
+    static boolean isModerator(Player player) {
+        return player.hasPermission("breadland.phone.moderate");
+    }
+
+    PhoneMedia media() {
+        return media;
+    }
+
+    // --- Screens ---
+
+    public static boolean handles(String screen) {
+        String name = screen.split("/")[0];
+        return screen.equals(PhoneManager.LOCK) || SCREENS.contains(name) || PhoneMedia.SCREENS.contains(name)
+            || isPage(screen, CHATS) || isPage(screen, CONTACTS) || isPage(screen, CALLS) || isPage(screen, PhoneMedia.PHOTOS) || isPage(screen, PhoneMedia.BLOG);
+    }
+
+    private static boolean isPage(String screen, String base) {
+        return screen.equals(base) || screen.startsWith(base + "/");
+    }
+
+    /** Reads the screen from the database and shows it a moment later, unless the player has gone somewhere else. */
+    void open(Player player, String screen, Notice notice, BooleanSupplier isWanted, Consumer<PhonePage> onReady) {
+        if (!store.isOpen()) {
+            onReady.accept(screen.equals(PhoneManager.LOCK) ? new LockPage(List.of())
+                : new ListPage("Нет сети", PhoneManager.HOME, null, List.of(), "Связь недоступна", List.of(), null, null));
+            return;
+        }
+
+        Viewer viewer = viewer(player);
+        LongPredicate isKnown = image -> phones.getMod().hasImage(player, image);
+        query(db -> {
+            PhonePage page = page(db, viewer, screen.split("/"), notice);
+            Map<Long, byte[]> images = new HashMap<>();
+            if (page != null) for (long image : ModScreens.images(page)) images.put(image, db.media().getImage(image));
+            return new Loaded(page, images, db.countUnread(viewer.id()));
+        }, loaded -> {
+            if (!player.isOnline()) return;
+            phones.setUnread(player, loaded.unread());
+            if (!isWanted.getAsBoolean()) return;
+            // Nothing there any more, for example the player has been removed from the group
+            if (loaded.page() == null) {
+                String fallback = PhoneMedia.fallback(screen);
+                phones.show(player, fallback != null ? fallback : isPage(screen, CHATS) ? PhoneManager.HOME : CHATS);
+                return;
+            }
+            loaded.images().forEach((id, file) -> {
+                if (file != null && !isKnown.test(id)) phones.getMod().sendImage(player, id, file);
+            });
+            onReady.accept(loaded.page());
+        });
+    }
+
+    private Viewer viewer(Player player) {
+        Map<UUID, String> online = new HashMap<>();
+        for (Player other : plugin.getServer().getOnlinePlayers()) {
+            // Someone in GodVanish must not be given away by the phone
+            if (!other.equals(player) && player.canSee(other)) online.put(other.getUniqueId(), other.getName());
+        }
+        return new Viewer(player.getUniqueId(), player.getName(), online, isModerator(player));
+    }
+
+    private PhonePage page(PhoneStore db, Viewer viewer, String[] path, Notice notice) throws SQLException {
+        return switch (path[0]) {
+            case PhoneManager.LOCK -> new LockPage(chatRows(db.getChats(viewer.id(), true, LOCK_NOTIFICATIONS, 0), viewer));
+            case "app" -> switch (path[1]) {
+                case "messages" -> chats(db, viewer, number(path, 2));
+                case "calls" -> calls(db, viewer, number(path, 2));
+                case "contacts" -> contacts(db, viewer, number(path, 2), notice);
+                default -> media.page(db, viewer, path, notice);
+            };
+            case "newcall" -> people("Кому", CALLS, null, db.getContacts(viewer.id()), viewer, "call/", "", List.of(), "newcall", number(path, 1));
+            case "newchat" -> newChat(db, viewer, number(path, 1));
+            case "online" -> online(db, viewer, number(path, 1));
+            case "contact" -> contact(db, viewer, id(path, 1), notice);
+            case "chat" -> chat(db, viewer, number(path, 1), number(path, 2));
+            case "compose" -> compose(db, viewer, number(path, 1), notice);
+            case "group" -> group(db, viewer, number(path, 1), number(path, 2), notice);
+            case "groupadd" -> groupAdd(db, viewer, number(path, 1), number(path, 2));
+            case "member" -> member(db, viewer, number(path, 1), id(path, 2));
+            case "leaving" -> leaving(db, viewer, number(path, 1));
+            case "newgroup" -> new InputPage("Новая группа", notice.text(), "Название", MAX_GROUP_TITLE, notice.input(), "Создать", "makegroup", "newchat");
+            case "addcontact" -> new InputPage("Новый контакт", notice.text(), "Ник игрока", MAX_NAME, notice.input(), "Добавить", "savecontact", CONTACTS);
+            default -> media.page(db, viewer, path, notice);
+        };
+    }
+
+    private PhonePage chats(PhoneStore db, Viewer viewer, int page) throws SQLException {
+        int size = ROWS_ON_PAGE;
+        List<Summary> found = db.getChats(viewer.id(), false, size + 1, page * size);
+        List<Row> rows = chatRows(found.subList(0, Math.min(size, found.size())), viewer);
+        return new ListPage("Чаты", PhoneManager.HOME, "newchat", rows, rows.isEmpty() ? "Нажмите +, чтобы написать" : "", List.of(),
+            previous(CHATS, page), found.size() > size ? CHATS + "/" + (page + 1) : null);
+    }
+
+    List<Row> chatRows(List<Summary> chats, Viewer viewer) {
+        List<Row> rows = new ArrayList<>();
+        for (Summary each : chats) {
+            Chat chat = each.chat();
+            String preview = each.lastText();
+            if (viewer.name().equals(each.lastSender())) preview = "Вы: " + preview;
+            else if (chat.group() && each.lastSender() != null) preview = each.lastSender() + ": " + preview;
+            rows.add(new Row(chat.other(), chat.title(), preview, phones.getTime().shortTime(each.lastAt()), each.unread(), null, "chat/" + chat.id()));
+        }
+        return rows;
+    }
+
+    private PhonePage calls(PhoneStore db, Viewer viewer, int page) throws SQLException {
+        int size = ROWS_ON_PAGE;
+        List<PhoneStore.CallRecord> found = db.getCalls(viewer.id(), size + 1, page * size);
+        List<Row> rows = new ArrayList<>();
+        for (PhoneStore.CallRecord each : found.subList(0, Math.min(size, found.size()))) {
+            String kind = switch (each.kind()) {
+                case OUTGOING -> "Исходящий, " + PhoneCalls.clock(each.seconds());
+                case INCOMING -> "Входящий, " + PhoneCalls.clock(each.seconds());
+                case MISSED -> "Пропущенный";
+                case UNANSWERED -> "Без ответа";
+            };
+            rows.add(new Row(each.peer(), each.title(), kind, phones.getTime().shortTime(each.at()), 0, null,
+                each.peer() == null ? "group/" + each.chat() : "contact/" + each.peer()));
+        }
+        return new ListPage("Звонки", PhoneManager.HOME, "newcall", rows, rows.isEmpty() ? "Нажмите +, чтобы позвонить" : "", List.of(),
+            previous(CALLS, page), found.size() > size ? CALLS + "/" + (page + 1) : null);
+    }
+
+    private PhonePage contacts(PhoneStore db, Viewer viewer, int page, Notice notice) throws SQLException {
+        List<Person> contacts = db.getContacts(viewer.id());
+        String note = !notice.text().isEmpty() ? notice.text() : contacts.isEmpty() ? "Здесь пока никого нет" : "";
+        List<Button> buttons = List.of(new Button("Кто в сети", "online", false));
+        return people("Контакты", PhoneManager.HOME, "addcontact", contacts, viewer, "contact/", note, buttons, CONTACTS, page);
+    }
+
+    private PhonePage newChat(PhoneStore db, Viewer viewer, int page) throws SQLException {
+        List<Person> contacts = db.getContacts(viewer.id());
+        return people("Кому", CHATS, null, contacts, viewer, "direct/", contacts.isEmpty() ? "Сначала добавьте контакты" : "",
+            List.of(new Button("Новая группа", "newgroup", false)), "newchat", page);
+    }
+
+    private PhonePage online(PhoneStore db, Viewer viewer, int page) throws SQLException {
+        Set<UUID> known = PhoneStore.ids(db.getContacts(viewer.id()));
+        List<Person> found = viewer.online().entrySet().stream()
+            .filter(entry -> !known.contains(entry.getKey()))
+            .map(entry -> new Person(entry.getKey(), entry.getValue()))
+            .sorted((a, b) -> a.name().compareToIgnoreCase(b.name()))
+            .toList();
+        return people("В сети", CONTACTS, null, found, viewer, "contact/", found.isEmpty() ? "Новых игроков нет" : "", List.of(), "online", page);
+    }
+
+    private PhonePage contact(PhoneStore db, Viewer viewer, UUID id, Notice notice) throws SQLException {
+        Person person = id == null || id.equals(viewer.id()) ? null : db.getPlayer(id);
+        if (person == null) return null;
+        boolean blocked = db.isBlocked(viewer.id(), id);
+        boolean saved = db.isContact(viewer.id(), id);
+        List<Button> buttons = new ArrayList<>();
+        if (!blocked) buttons.add(new Button("Написать", "direct/" + id, false));
+        if (!blocked) buttons.add(new Button("Позвонить", "call/" + id, false));
+        if (!saved) buttons.add(new Button("В контакты", "befriend/" + id, false));
+        buttons.add(blocked ? new Button("Разблокировать", "unblock/" + id, false) : new Button("Заблокировать", "block/" + id, true));
+        if (saved) buttons.add(new Button("Удалить контакт", "unfriend/" + id, true));
+        String note = !notice.text().isEmpty() ? notice.text() : blocked ? "Игрок заблокирован" : "";
+        return new ListPage("Контакт", CONTACTS, null, List.of(personRow(person, viewer, null)), note, buttons, null, null);
+    }
+
+    private PhonePage chat(PhoneStore db, Viewer viewer, int chatId, int pages) throws SQLException {
+        Chat chat = db.getChat(viewer.id(), chatId);
+        if (chat == null) return null;
+        db.markRead(viewer.id(), chatId);
+        int size = messagesOn(pages);
+        String self = "chat/" + chatId;
+        List<Message> messages = db.getMessages(viewer.id(), chatId, size + 1);
+        boolean hasMore = messages.size() > size;
+        return new ChatPage(chat.title(), CHATS, chat.group() ? "group/" + chatId : "contact/" + chat.other(), "send/" + chatId, "Сообщение", maxLength,
+            "attach/" + chatId, chat.group(), lines(hasMore ? messages.subList(1, messages.size()) : messages, null, "shot/" + chatId + "/"),
+            older(self, pages, hasMore));
+    }
+
+    /** @param toSender where a tap on a text leads, null for nowhere. @param toPhoto the same for a photo */
+    List<PhonePage.Line> lines(List<Message> messages, String toSender, String toPhoto) {
+        List<PhonePage.Line> lines = new ArrayList<>();
+        for (Message message : messages) {
+            String action = message.image() != 0 && toPhoto != null ? toPhoto + message.id() : toSender != null && message.sender() != null ? toSender + message.sender() : null;
+            lines.add(new PhonePage.Line(message.sender(), message.senderName(), message.text(), phones.getTime().shortTime(message.at()), message.image(), action));
+        }
+        return lines;
+    }
+
+    static int messagesOn(int pages) {
+        return MESSAGES_ON_PAGE * (Math.min(pages, MAX_PAGES) + 1);
+    }
+
+    static String older(String self, int pages, boolean hasMore) {
+        return hasMore && pages < MAX_PAGES ? self + "/" + (pages + 1) : null;
+    }
+
+    private PhonePage compose(PhoneStore db, Viewer viewer, int chatId, Notice notice) throws SQLException {
+        Chat chat = db.getChat(viewer.id(), chatId);
+        return chat == null ? null
+            : new InputPage(chat.title(), notice.text(), "Сообщение", maxLength, notice.input(), "Отправить", "send/" + chatId, "chat/" + chatId);
+    }
+
+    private PhonePage group(PhoneStore db, Viewer viewer, int chatId, int page, Notice notice) throws SQLException {
+        Chat chat = groupOf(db, viewer, chatId);
+        if (chat == null) return null;
+        List<Button> buttons = List.of(new Button("Позвонить", "callgroup/" + chatId, false), new Button("Добавить", "groupadd/" + chatId, false), new Button("Выйти из группы", "leaving/" + chatId, true));
+        return people(chat.title(), "chat/" + chatId, null, db.getMembers(chatId), viewer, "member/" + chatId + "/", notice.text(), buttons, "group/" + chatId, page);
+    }
+
+    private PhonePage groupAdd(PhoneStore db, Viewer viewer, int chatId, int page) throws SQLException {
+        if (groupOf(db, viewer, chatId) == null) return null;
+        Set<UUID> members = PhoneStore.ids(db.getMembers(chatId));
+        List<Person> people = db.getContacts(viewer.id()).stream().filter(person -> !members.contains(person.id())).toList();
+        return people("Добавить", "group/" + chatId, null, people, viewer, "add/" + chatId + "/", people.isEmpty() ? "Добавлять некого" : "",
+            List.of(), "groupadd/" + chatId, page);
+    }
+
+    private PhonePage member(PhoneStore db, Viewer viewer, int chatId, UUID id) throws SQLException {
+        Chat chat = groupOf(db, viewer, chatId);
+        Person person = id == null ? null : db.getPlayer(id);
+        if (chat == null || person == null) return null;
+        List<Button> buttons = new ArrayList<>();
+        if (!id.equals(viewer.id())) {
+            buttons.add(new Button("Контакт", "contact/" + id, false));
+            if (viewer.id().equals(chat.owner())) buttons.add(new Button("Исключить", "kick/" + chatId + "/" + id, true));
+        }
+        return new ListPage(chat.title(), "group/" + chatId, null, List.of(personRow(person, viewer, null)),
+            id.equals(chat.owner()) ? "Создатель группы" : "", buttons, null, null);
+    }
+
+    private PhonePage leaving(PhoneStore db, Viewer viewer, int chatId) throws SQLException {
+        Chat chat = groupOf(db, viewer, chatId);
+        return chat == null ? null : new ListPage(chat.title(), "group/" + chatId, null, List.of(), "Выйти из группы?",
+            List.of(new Button("Выйти", "leave/" + chatId, true), new Button("Остаться", "group/" + chatId, false)), null, null);
+    }
+
+    private static Chat groupOf(PhoneStore db, Viewer viewer, int chatId) throws SQLException {
+        Chat chat = db.getChat(viewer.id(), chatId);
+        return chat != null && chat.group() ? chat : null;
+    }
+
+    private static ListPage people(String title, String back, String plus, List<Person> people, Viewer viewer, String action,
+                                   String note, List<Button> buttons, String self, int page) {
+        int size = ROWS_ON_PAGE;
+        int from = Math.min(page * size, people.size());
+        int to = Math.min(from + size, people.size());
+        List<Row> rows = people.subList(from, to).stream().map(person -> personRow(person, viewer, action + person.id())).toList();
+        return new ListPage(title, back, plus, rows, note, buttons, previous(self, page), to < people.size() ? self + "/" + (page + 1) : null);
+    }
+
+    private static Row personRow(Person person, Viewer viewer, String action) {
+        boolean online = person.id().equals(viewer.id()) || viewer.online().containsKey(person.id());
+        return new Row(person.id(), person.name(), online ? "в сети" : "не в сети", "", 0, online, action);
+    }
+
+    private static String previous(String self, int page) {
+        return page > 0 ? self + "/" + (page - 1) : null;
+    }
+
+    // --- Buttons ---
+
+    /** @return false if it is not something this class does */
+    public boolean click(Player player, String path, String input) {
+        String[] parts = path.split("/");
+        int chatId = number(parts, 1);
+        UUID self = player.getUniqueId();
+        if (!store.isOpen()) return false;
+        if (media.click(player, parts, input)) return true;
+        switch (parts[0]) {
+            case "send" -> send(player, chatId, clean(input, maxLength));
+            case "makegroup" -> {
+                String title = clean(input, MAX_GROUP_TITLE);
+                if (title.isEmpty()) phones.show(player, "newgroup", Notice.of("Введите название"));
+                else act(player, db -> db.createGroup(self, title), chat -> phones.show(player, "group/" + chat.id()));
+            }
+            case "savecontact" -> {
+                String name = clean(input, MAX_NAME);
+                act(player, db -> {
+                    Person person = db.findPlayer(name);
+                    return person == null ? Status.NOT_FOUND : db.addContact(self, person.id());
+                }, status -> {
+                    if (status == Status.OK) phones.show(player, CONTACTS, Notice.of("Добавлен контакт: " + name));
+                    else phones.show(player, "addcontact", new Notice(status == Status.ALREADY ? "Этот контакт уже есть" : "Игрок не найден", name));
+                });
+            }
+            case "direct" -> withPerson(parts, 1, other ->
+                act(player, db -> db.openDirectChat(self, other), chat -> phones.show(player, chat == null ? CONTACTS : "chat/" + chat.id())));
+            case "call" -> withPerson(parts, 1, other -> act(player, db -> new Callee(db.getPlayer(other), db.isBlocked(self, other) || db.isBlocked(other, self)), callee -> {
+                if (callee.person() == null || other.equals(self)) phones.show(player, CONTACTS);
+                else phones.getCalls().callPlayer(player, other, callee.person().name(), callee.blocked());
+            }));
+            case "callgroup" -> act(player, db -> {
+                Chat chat = db.getChat(self, chatId);
+                if (chat == null || !chat.group()) return null;
+                List<UUID> members = new ArrayList<>();
+                for (Person member : db.getMembers(chatId)) {
+                    if (!member.id().equals(self) && !db.isBlocked(self, member.id()) && !db.isBlocked(member.id(), self)) members.add(member.id());
+                }
+                return new Party(chat, members);
+            }, party -> {
+                if (party == null) phones.show(player, CHATS);
+                else phones.getCalls().callGroup(player, chatId, party.chat().title(), party.members());
+            });
+            case "befriend" -> withPerson(parts, 1, other -> act(player, db -> db.addContact(self, other), status -> phones.show(player, "contact/" + other)));
+            case "unfriend" -> withPerson(parts, 1, other -> act(player, db -> {
+                db.removeContact(self, other);
+                return true;
+            }, done -> phones.show(player, CONTACTS)));
+            case "block", "unblock" -> withPerson(parts, 1, other -> act(player, db -> {
+                db.setBlocked(self, other, parts[0].equals("block"));
+                return true;
+            }, done -> phones.show(player, "contact/" + other)));
+            case "add" -> withPerson(parts, 2, other -> act(player, db -> db.addToGroup(self, chatId, other, maxMembers), status ->
+                phones.show(player, "group/" + chatId, Notice.of(switch (status) {
+                    case OK, ALREADY -> "";
+                    case FULL -> "В группе нет мест";
+                    default -> "Этого игрока нельзя добавить";
+                }))));
+            case "kick" -> withPerson(parts, 2, other -> act(player, db -> db.removeFromGroup(self, chatId, other), status -> phones.show(player, "group/" + chatId)));
+            case "leave" -> act(player, db -> db.removeFromGroup(self, chatId, self), status -> phones.show(player, CHATS));
+            default -> {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void send(Player player, int chatId, String text) {
+        String compose = "compose/" + chatId;
+        if (text.isEmpty()) {
+            phones.show(player, compose, Notice.of("Введите сообщение"));
+            return;
+        }
+        if (!passCooldown(player)) {
+            phones.show(player, compose, new Notice("Не так быстро", text));
+            return;
+        }
+
+        UUID self = player.getUniqueId();
+        String name = player.getName();
+        query(db -> db.send(self, chatId, text, 0), sent -> {
+            // The message is delivered even if the sender has left or put the phone away meanwhile
+            if (sent.status() == Status.OK) deliver(sent, name, text);
+            if (!phones.isOpen(player)) return;
+            switch (sent.status()) {
+                case OK -> phones.show(player, "chat/" + chatId);
+                case BLOCKED_BY_YOU -> phones.show(player, compose, new Notice("Вы заблокировали этого игрока", text));
+                case BLOCKED -> phones.show(player, compose, new Notice("Сообщение не доставлено", text));
+                default -> phones.show(player, CHATS);
+            }
+        });
+    }
+
+    void sendPhoto(Player player, int photoId, int chatId) {
+        if (!passCooldown(player)) return;
+        UUID self = player.getUniqueId();
+        String name = player.getName();
+        query(db -> {
+            PhoneMediaStore.Photo photo = db.media().getPhoto(self, photoId);
+            return photo == null ? Sent.failed(Status.NOT_FOUND) : db.send(self, chatId, "", photo.image());
+        }, sent -> {
+            if (sent.status() == Status.OK) deliver(sent, name, "Фото");
+            if (!phones.isOpen(player)) return;
+            if (sent.status() == Status.OK) phones.show(player, "chat/" + chatId);
+            else phones.show(player, "photo/" + photoId, Notice.of("Фото не доставлено"));
+        });
+    }
+
+    /** Messages, posts and comments share one limit. @return false if it is too soon */
+    boolean passCooldown(Player player) {
+        long now = System.currentTimeMillis();
+        if (now - lastSent.getOrDefault(player.getUniqueId(), 0L) < cooldownMillis) return false;
+        lastSent.put(player.getUniqueId(), now);
+        return true;
+    }
+
+    /** Those who are not online will find the message when they join: it is unread in the database. */
+    private void deliver(Sent sent, String senderName, String text) {
+        String from = sent.chat().group() ? senderName + " (" + sent.chat().title() + ")" : senderName;
+        sent.unread().forEach((id, unread) -> {
+            Player player = plugin.getServer().getPlayer(id);
+            if (player == null) return;
+            phones.setUnread(player, unread);
+
+            String screen = phones.getScreen(player);
+            boolean reading = screen != null && isPage(screen, "chat/" + sent.chat().id());
+            if (reading || PhoneManager.LOCK.equals(screen) || PhoneManager.HOME.equals(screen) || CHATS.equals(screen)) phones.show(player, screen);
+            if (!reading && phones.canNotify(player)) phones.notifyMessage(player, from, text);
+        });
+    }
+
+    // --- Helpers ---
+
+    /** Runs a query, then goes on in the main thread. */
+    <T> void query(PhoneStore.Query<T> query, Consumer<T> onDone) {
+        store.run(query, result -> {
+            if (plugin.isEnabled()) plugin.getServer().getScheduler().runTask(plugin, () -> onDone.accept(result));
+        });
+    }
+
+    /** A query made by a button: its result only matters while the phone is still open. */
+    <T> void act(Player player, PhoneStore.Query<T> query, Consumer<T> onDone) {
+        query(query, result -> {
+            if (phones.isOpen(player)) onDone.accept(result);
+        });
+    }
+
+    private static void withPerson(String[] path, int index, Consumer<UUID> action) {
+        UUID id = id(path, index);
+        if (id != null) action.accept(id);
+    }
+
+    /** Everything in a path comes from the client, so it may be missing or not a number. */
+    static int number(String[] path, int index) {
+        if (index >= path.length) return 0;
+        try {
+            return Math.max(0, Integer.parseInt(path[index]));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static UUID id(String[] path, int index) {
+        if (index >= path.length) return null;
+        try {
+            return UUID.fromString(path[index]);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** One line without color codes, control characters and the private characters the phone itself is drawn with. */
+    static String clean(String text, int maxLength) {
+        if (text == null) return "";
+        StringBuilder result = new StringBuilder();
+        text.codePoints().forEach(code -> {
+            int type = Character.getType(code);
+            if (Character.isWhitespace(code)) result.append(' ');
+            else if (code != '§' && type != Character.CONTROL && type != Character.FORMAT && type != Character.PRIVATE_USE
+                && type != Character.SURROGATE && type != Character.UNASSIGNED) result.appendCodePoint(code);
+        });
+        String line = result.toString().strip();
+        if (line.length() <= maxLength) return line;
+        int end = Character.isHighSurrogate(line.charAt(maxLength - 1)) ? maxLength - 1 : maxLength;
+        return line.substring(0, end).strip();
+    }
+}

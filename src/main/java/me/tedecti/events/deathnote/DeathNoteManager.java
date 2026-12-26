@@ -13,6 +13,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.Sound;
 import org.bukkit.block.BlockState;
+import org.bukkit.block.Chest;
 import org.bukkit.block.Container;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.ConfigurationSection;
@@ -31,12 +32,17 @@ import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.loot.Lootable;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +50,7 @@ import java.util.UUID;
 
 public class DeathNoteManager implements Listener {
     private static final DateTimeFormatter LOG_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final long CONTAINER_SEARCH_NANOS = 2_000_000; // Per tick, out of 50 ms
 
     private final BreadlandPlugin plugin;
     private final DeathNoteStorage storage;
@@ -543,6 +550,7 @@ public class DeathNoteManager implements Listener {
             removeNotesFromInventory(player.getEnderChest(), ownerUUID);
         }
 
+        Deque<Chunk> chunks = new ArrayDeque<>();
         plugin.getServer().getWorlds().forEach(world -> {
             for (Item item : world.getEntitiesByClass(Item.class)) {
                 if (isOwnedNoteOrRules(item.getItemStack(), ownerUUID)) {
@@ -550,15 +558,40 @@ public class DeathNoteManager implements Listener {
                 }
             }
 
-            for (Chunk chunk : world.getLoadedChunks()) {
-                for (BlockState blockState : chunk.getTileEntities()) {
-                    if (blockState instanceof Container container) {
-                        removeNotesFromInventory(container.getInventory(), ownerUUID);
+            chunks.addAll(Arrays.asList(world.getLoadedChunks()));
+        });
+        removeNotesFromContainers(chunks, ownerUUID);
+    }
+
+    /**
+     * Goes through the containers a little every tick: on a big server there are too many of them for one.
+     * A note that is missed (its chunk was not loaded, or it was moved meanwhile) crumbles when it is opened.
+     */
+    private void removeNotesFromContainers(Deque<Chunk> chunks, UUID ownerUUID) {
+        new BukkitRunnable() {
+            @Override
+            public void run() {
+                long deadline = System.nanoTime() + CONTAINER_SEARCH_NANOS;
+                while (!chunks.isEmpty() && System.nanoTime() < deadline) {
+                    Chunk chunk = chunks.poll();
+                    // Чанк мог выгрузиться, пока до него дошла очередь: не загружаем его заново
+                    if (!chunk.isLoaded()) continue;
+                    // false: без копии содержимого каждого блока
+                    for (BlockState blockState : chunk.getTileEntities(false)) {
+                        if (blockState instanceof Container container) removeNotesFromContainer(container, ownerUUID);
                     }
                 }
+                if (chunks.isEmpty()) cancel();
             }
-        });
-        // Тетради, оставшиеся в незагруженных чанках, рассыпятся при первом открытии
+        }.runTaskTimer(plugin, 1L, 1L);
+    }
+
+    private void removeNotesFromContainer(Container container, UUID ownerUUID) {
+        // Сундук с ещё не созданной добычей никто не открывал, а обращение к нему её создаст
+        if (container instanceof Lootable lootable && lootable.getLootTable() != null) return;
+        // Вторую половину двойного сундука проверим отдельно
+        Inventory inventory = container instanceof Chest chest ? chest.getBlockInventory() : container.getInventory();
+        if (!inventory.isEmpty()) removeNotesFromInventory(inventory, ownerUUID);
     }
 
     // ---------------------------------------------------------------- Admin actions

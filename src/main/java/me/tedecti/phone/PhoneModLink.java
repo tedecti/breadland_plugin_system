@@ -1,0 +1,246 @@
+package me.tedecti.phone;
+
+import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.messaging.PluginMessageListener;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Players with the client mod: who they are, the screens of their phones and their video. The server does not need the
+ * mod to let anybody in, but only those who have it can use the phone.
+ *
+ * <p>Video is passed on as it comes, without unpacking. Everything from a client is checked: the size, the rate, the
+ * call. Main thread only.</p>
+ */
+class PhoneModLink implements PluginMessageListener {
+    static final int PHOTO_SIZE = 320;
+    private static final int MAX_TAPS = 30;
+
+    /** What the calls decide. */
+    interface Calls {
+        /** @return who gets the video of this player now; null if nobody should be getting it */
+        Iterable<Player> viewers(Player sender, int call);
+    }
+
+    /** What the player does with the phone in the hand. */
+    interface Taps {
+        void open(Player player);
+
+        void close(Player player);
+
+        void click(Player player, String path, String input);
+
+        void photo(Player player, byte[] jpeg);
+    }
+
+    private static final class Client {
+        boolean accepted;
+        boolean answered;
+        ModProtocol.Call call;
+        // As a sender
+        int lastNumber;
+        double pictures, bytes;
+        long refilledAt;
+        final ModViewer viewer = new ModViewer();
+        // Photos the mod has already; it keeps them until it leaves
+        final java.util.Set<Long> images = new java.util.HashSet<>();
+        double taps = MAX_TAPS;
+        long tappedAt;
+    }
+
+    private final Plugin plugin;
+    private final Calls calls;
+    private final Taps taps;
+    private final Map<UUID, Client> clients = new HashMap<>();
+    private boolean enabled;
+    private int width, height, fps, kbps;
+
+    PhoneModLink(Plugin plugin, Calls calls, Taps taps) {
+        this.taps = taps;
+        this.plugin = plugin;
+        this.calls = calls;
+        for (String channel : new String[]{ModProtocol.CONTROL, ModProtocol.VIDEO}) {
+            plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, channel, this);
+            plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, channel);
+        }
+    }
+
+    void load(FileConfiguration config) {
+        enabled = config.getBoolean("mod.enabled");
+        // The encoder works in blocks of 16
+        width = Math.clamp(config.getInt("mod.video-width"), 64, 512) / 16 * 16;
+        height = Math.clamp(config.getInt("mod.video-height"), 64, 512) / 16 * 16;
+        fps = Math.clamp(config.getInt("mod.max-fps"), 1, 30);
+        kbps = Math.clamp(config.getInt("mod.max-kbps"), 200, 4000);
+        if (!enabled) plugin.getServer().getOnlinePlayers().forEach(this::endCall);
+    }
+
+    void close() {
+        plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin);
+        plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin);
+        clients.clear();
+    }
+
+    void onQuit(Player player) {
+        clients.remove(player.getUniqueId());
+    }
+
+    /** @return whether this player's phone can send and show real video */
+    boolean isReady(Player player) {
+        Client client = clients.get(player.getUniqueId());
+        return enabled && client != null && client.accepted && client.answered;
+    }
+
+    // --- Screens ---
+
+    boolean hasImage(Player player, long id) {
+        Client client = clients.get(player.getUniqueId());
+        return client != null && client.images.contains(id);
+    }
+
+    void sendImage(Player player, long id, byte[] file) {
+        Client client = clients.get(player.getUniqueId());
+        if (client != null && client.images.add(id)) send(player, ModProtocol.CONTROL, ModProtocol.image(id, file));
+    }
+
+    void sendScreen(Player player, ModScreens.View view, PhonePage page) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, ModScreens.write(view, page));
+    }
+
+    void screenOff(Player player) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.screenOff());
+    }
+
+    /** People do not tap more than ten times a second for long. */
+    private static boolean isTooFast(Client client) {
+        long now = System.nanoTime();
+        client.taps = Math.min(MAX_TAPS, client.taps + (now - client.tappedAt) / 1e8);
+        client.tappedAt = now;
+        if (client.taps < 1) return true;
+        client.taps--;
+        return false;
+    }
+
+    // --- Calls ---
+
+    /** Tells the mod about the call, if anything has changed since the last time. */
+    void showCall(Player player, int id, boolean send, boolean muted, int camera, String title, java.util.List<ModProtocol.Peer> peers, int seconds) {
+        Client client = clients.get(player.getUniqueId());
+        if (client == null) return;
+        ModProtocol.Call call = new ModProtocol.Call(id, send, width, height, fps, kbps, muted, camera, title, peers);
+        if (call.equals(client.call)) return;
+        if (client.call == null || client.call.id() != id) {
+            client.lastNumber = 0;
+            client.viewer.start(kbps);
+        }
+        client.call = call;
+        send(player, ModProtocol.CONTROL, ModProtocol.call(call, seconds));
+    }
+
+    void endCall(Player player) {
+        Client client = clients.get(player.getUniqueId());
+        if (client == null || client.call == null) return;
+        client.call = null;
+        send(player, ModProtocol.CONTROL, ModProtocol.callEnd());
+    }
+
+    /** The client names its channels after it joins, and only then it can be answered. */
+    void tick() {
+        for (Map.Entry<UUID, Client> entry : clients.entrySet()) {
+            Client client = entry.getValue();
+            if (client.answered) continue;
+            Player player = plugin.getServer().getPlayer(entry.getKey());
+            if (player == null || !player.getListeningPluginChannels().contains(ModProtocol.CONTROL)) continue;
+            client.answered = true;
+            send(player, ModProtocol.CONTROL, ModProtocol.hello(client.accepted, plugin.getPluginMeta().getVersion()));
+        }
+    }
+
+    // --- Messages ---
+
+    @Override
+    public void onPluginMessageReceived(String channel, Player player, byte[] data) {
+        if (!plugin.getServer().isPrimaryThread()) {
+            plugin.getServer().getScheduler().runTask(plugin, () -> receive(player, data));
+            return;
+        }
+        receive(player, data);
+    }
+
+    private void receive(Player player, byte[] data) {
+        if (!enabled || !player.isOnline()) return;
+        Client client = clients.get(player.getUniqueId());
+        ModProtocol.Message message = ModProtocol.read(data);
+        if (client == null) {
+            if (message instanceof ModProtocol.Hello hello) greet(player, hello);
+        } else if (message instanceof ModProtocol.Frame frame) {
+            onFrame(player, client, frame);
+        } else if (message instanceof ModProtocol.Ack ack) {
+            onAck(client, ack);
+        } else if (isReady(player) && !isTooFast(client)) {
+            switch (message) {
+                case ModProtocol.Open open -> taps.open(player);
+                case ModProtocol.Close close -> taps.close(player);
+                case ModProtocol.Click click when click.path() != null && click.path().length() <= 200 -> taps.click(player, click.path(), click.input());
+                case ModProtocol.Photo photo when ModProtocol.isJpeg(photo.jpeg(), PHOTO_SIZE, PHOTO_SIZE) -> taps.photo(player, photo.jpeg());
+                case null, default -> { }
+            }
+        }
+    }
+
+    private void greet(Player player, ModProtocol.Hello hello) {
+        Client client = new Client();
+        client.accepted = hello.version() == ModProtocol.VERSION;
+        clients.put(player.getUniqueId(), client);
+        plugin.getLogger().info(player.getName() + " has the phone mod, protocol " + hello.version()
+            + (client.accepted ? "" : " (this plugin needs " + ModProtocol.VERSION + ", so the phone does not work)"));
+    }
+
+    private void onFrame(Player sender, Client client, ModProtocol.Frame frame) {
+        ModProtocol.Call call = client.call;
+        if (call == null || call.id() != frame.call() || !call.send()) return;
+        if (frame.number() <= client.lastNumber || !isWithinLimits(client, frame.jpeg().length)) return;
+        if (!ModProtocol.isJpeg(frame.jpeg(), call.width(), call.height())) return;
+        client.lastNumber = frame.number();
+
+        Iterable<Player> viewers = calls.viewers(sender, frame.call());
+        int kbps = call.kbps();
+        byte[] message = null;
+        for (Player viewer : viewers == null ? java.util.List.<Player>of() : viewers) {
+            Client to = clients.get(viewer.getUniqueId());
+            if (to == null || to.call == null) continue;
+            boolean fits = to.viewer.send(frame.number(), System.currentTimeMillis());
+            kbps = Math.min(kbps, to.viewer.kbps());
+            if (!fits) continue;
+            if (message == null) message = ModProtocol.frame(frame, sender.getUniqueId());
+            send(viewer, ModProtocol.VIDEO, message);
+        }
+        send(sender, ModProtocol.VIDEO, ModProtocol.ack(frame.call(), frame.number(), kbps));
+    }
+
+    private void onAck(Client client, ModProtocol.Ack ack) {
+        if (client.call != null && client.call.id() == ack.call()) client.viewer.answered(ack.number(), System.currentTimeMillis());
+    }
+
+    /** One and a half times more than was allowed, with a second in reserve: ticks and networks are uneven. */
+    private boolean isWithinLimits(Client client, int size) {
+        long now = System.nanoTime();
+        double maxPictures = fps * 1.5, maxBytes = kbps * 1000 / 8.0 * 1.5;
+        double seconds = client.refilledAt == 0 ? 1 : (now - client.refilledAt) / 1e9;
+        client.refilledAt = now;
+        client.pictures = Math.min(maxPictures, client.pictures + maxPictures * seconds);
+        client.bytes = Math.min(maxBytes, client.bytes + maxBytes * seconds);
+        if (client.pictures < 1 || client.bytes < size) return false;
+        client.pictures--;
+        client.bytes -= size;
+        return true;
+    }
+
+    private void send(Player player, String channel, byte[] message) {
+        player.sendPluginMessage(plugin, channel, message);
+    }
+}
