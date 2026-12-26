@@ -54,6 +54,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     private final PhoneModLink mod;
     private final PhoneMusic music;
     private final PhoneClips clips;
+    private final PhoneReports reports;
     private final Map<UUID, Integer> unread = new HashMap<>();
     private final BukkitTask secondTask;
     private final BukkitTask callTask;
@@ -70,6 +71,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         this.calls = new PhoneCalls(plugin, this, store, voice);
         this.music = new PhoneMusic(plugin, this, social, voice);
         this.clips = new PhoneClips(plugin, this, social);
+        this.reports = new PhoneReports(plugin, this, social);
         this.mod = new PhoneModLink(plugin, calls, this);
         load();
         this.callTask = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
@@ -108,6 +110,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         calls.load(config);
         music.load(config);
         clips.load(config);
+        reports.load(config);
         printer.setNeedsMap(config.getBoolean("camera.print-needs-map"));
         photoCooldownMillis = Math.max(0, config.getLong("camera.cooldown-seconds")) * 1000;
     }
@@ -240,6 +243,8 @@ public class PhoneManager implements PhoneModLink.Taps {
             else send(player, screen, true, page);
         } else if (PhoneMusic.handles(screen)) {
             music.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
+        } else if (PhoneReports.handles(screen)) {
+            reports.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
         } else if (PhoneClips.NEW.equals(screen)) {
             clips.open(player, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
         } else if (PhoneSocial.handles(screen)) {
@@ -330,8 +335,8 @@ public class PhoneManager implements PhoneModLink.Taps {
                 show(player, session.screen);
             }
             default -> {
-                if (!calls.click(player, path) && !music.click(player, path) && !social.click(player, path, input)
-                    && (PhoneSocial.handles(path) || PhoneMusic.handles(path) || PhoneClips.NEW.equals(path))) show(player, path);
+                if (!calls.click(player, path) && !music.click(player, path) && !reports.click(player, path, input) && !social.click(player, path, input)
+                    && (PhoneSocial.handles(path) || PhoneMusic.handles(path) || PhoneClips.NEW.equals(path) || PhoneReports.handles(path))) show(player, path);
             }
         }
     }

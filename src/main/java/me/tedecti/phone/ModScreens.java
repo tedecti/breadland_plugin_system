@@ -2,8 +2,10 @@ package me.tedecti.phone;
 
 import me.tedecti.phone.PhonePage.Button;
 import me.tedecti.phone.PhonePage.CameraPage;
+import me.tedecti.phone.PhonePage.Block;
 import me.tedecti.phone.PhonePage.ChatPage;
 import me.tedecti.phone.PhonePage.ClipUploadPage;
+import me.tedecti.phone.PhonePage.DocumentPage;
 import me.tedecti.phone.PhonePage.GridPage;
 import me.tedecti.phone.PhonePage.HomePage;
 import me.tedecti.phone.PhonePage.InputPage;
@@ -44,6 +46,7 @@ final class ModScreens {
             case ChatPage chat -> chat.lines().forEach(line -> result.add(line.image()));
             case GridPage grid -> grid.photos().forEach(photo -> result.add(photo.image()));
             case PhotoPage photo -> result.add(photo.image());
+            case DocumentPage document -> document.blocks().forEach(block -> block.photos().forEach(photo -> result.add(photo.image())));
             case PostPage post -> {
                 result.add(post.post().post().image());
                 // Sent ahead, so that the next post is there as soon as it is swiped to
@@ -175,6 +178,29 @@ final class ModScreens {
                         out.writeInt(song.seconds());
                         text(out, song.play());
                         text(out, song.delete());
+                    }
+                }
+                case DocumentPage document -> {
+                    out.writeByte(14);
+                    text(out, document.title());
+                    text(out, document.back());
+                    text(out, document.corner());
+                    text(out, document.cornerAction());
+                    out.writeShort(document.blocks().size());
+                    for (Block block : document.blocks()) {
+                        out.writeByte(block.kind());
+                        text(out, block.label());
+                        text(out, block.text());
+                        text(out, block.hint());
+                        text(out, block.action());
+                        text(out, block.extra());
+                        text(out, block.extraAction());
+                        out.writeInt(block.color());
+                        out.writeByte(block.photos().size());
+                        for (Thumbnail photo : block.photos()) {
+                            out.writeLong(photo.image());
+                            text(out, photo.action());
+                        }
                     }
                 }
                 case ClipUploadPage upload -> {

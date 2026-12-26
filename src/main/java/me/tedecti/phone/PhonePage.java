@@ -114,6 +114,63 @@ public sealed interface PhonePage {
      */
     record ClipUploadPage(String refusal, String back, String note, int left, int maxBytes, int maxSeconds, int maxHeight, int maxLength) implements PhonePage {}
 
+    /**
+     * One part of a {@link DocumentPage}.
+     *
+     * @param kind        what it looks like, the same numbers in the mod
+     * @param hint        shown instead of an empty text
+     * @param extra       a small sign at the side: what a second button does, or a mark like a status
+     * @param extraAction null if it is only a mark
+     * @param color       of the mark, 0 for the usual one
+     */
+    record Block(int kind, String label, String text, String hint, String action, String extra, String extraAction, int color, List<Thumbnail> photos) {
+        static final int TEXT = 0, HEADING = 1, NOTICE = 2, FIELD = 3, CARD = 4, BUTTON = 5, DANGER = 6, PHOTOS = 7;
+
+        static Block text(String text) {
+            return new Block(TEXT, null, text, null, null, null, null, 0, List.of());
+        }
+
+        static Block heading(String text) {
+            return new Block(HEADING, null, text, null, null, null, null, 0, List.of());
+        }
+
+        /** What has just happened, or what is wrong. */
+        static Block notice(String text) {
+            return new Block(NOTICE, null, text, null, null, null, null, 0, List.of());
+        }
+
+        static Block field(String label, String text, String hint, String action, String extra, String extraAction) {
+            return new Block(FIELD, label, text, hint, action, extra, extraAction, 0, List.of());
+        }
+
+        static Block value(String label, String text) {
+            return field(label, text, "", null, null, null);
+        }
+
+        static Block card(String title, String text, String mark, String action, int color) {
+            return new Block(CARD, title, text, null, action, mark, null, color, List.of());
+        }
+
+        static Block button(String label, String action) {
+            return new Block(BUTTON, label, null, null, action, null, null, 0, List.of());
+        }
+
+        static Block danger(String label, String action) {
+            return new Block(DANGER, label, null, null, action, null, null, 0, List.of());
+        }
+
+        static Block photos(String label, List<Thumbnail> photos) {
+            return new Block(PHOTOS, label, null, null, null, null, null, 0, photos);
+        }
+    }
+
+    /** A long page of different parts. @param corner a word in the upper corner, null for nothing. @param cornerAction where it leads */
+    record DocumentPage(String title, String back, String corner, String cornerAction, List<Block> blocks) implements PhonePage {
+        DocumentPage(String title, String back, String corner, List<Block> blocks) {
+            this(title, back, corner, null, blocks);
+        }
+    }
+
     /** @param text what is wrong, usually. @param submit what to do with a typed text */
     record InputPage(String title, String text, String label, int maxLength, String initial, String submitLabel, String submit, String back)
         implements PhonePage {}

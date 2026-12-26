@@ -11,6 +11,7 @@ public enum PhoneApp {
     BLOG("blog", "Блог", true),
     CLIPS("clips", "TikTok", true),
     MUSIC("music", "Б.Музыка", true),
+    REPORTS("reports", "Жалобы", true),
     NOTES("notes", "Заметки", false),
     CALCULATOR("calculator", "Кальк.", false),
     GAMES("games", "Игры", false);

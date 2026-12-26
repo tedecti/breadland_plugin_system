@@ -105,7 +105,7 @@ public class PhoneMediaStore {
     void deleteUnused(long image) throws SQLException {
         store.update("DELETE FROM images WHERE id = ? AND NOT EXISTS (SELECT 1 FROM photos WHERE image = images.id)"
             + " AND NOT EXISTS (SELECT 1 FROM messages WHERE image = images.id) AND NOT EXISTS (SELECT 1 FROM posts WHERE image = images.id)"
-            + " AND NOT EXISTS (SELECT 1 FROM prints WHERE image = images.id)", image);
+            + " AND NOT EXISTS (SELECT 1 FROM prints WHERE image = images.id) AND NOT EXISTS (SELECT 1 FROM report_images WHERE image = images.id)", image);
     }
 
     // --- Gallery ---

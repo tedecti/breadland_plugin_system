@@ -47,6 +47,9 @@ permissions:
   breadland.phone.clips:
     description: Allows uploading videos on the phone without a role
     default: op
+  breadland.phone.reports:
+    description: Allows looking through complaints and deciding them
+    default: op
   breadland.role.admin:
     description: Allows seeing roles of other players and reloading roles.yml
     default: op

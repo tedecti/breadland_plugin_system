@@ -126,6 +126,15 @@ public class PhoneStore {
             "CREATE TABLE clip_uploads (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, uploaded_at INTEGER NOT NULL)",
             "CREATE INDEX clip_uploads_owner ON clip_uploads (owner, uploaded_at)",
         },
+        {
+            "CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, category TEXT NOT NULL, target TEXT NOT NULL, text TEXT NOT NULL,"
+                + " happened TEXT NOT NULL, place TEXT NOT NULL, links TEXT NOT NULL, status TEXT NOT NULL, reply TEXT NOT NULL, handler TEXT, created_at INTEGER NOT NULL)",
+            "CREATE INDEX reports_author ON reports (author, id)",
+            "CREATE INDEX reports_status ON reports (status, id)",
+            // Evidence stays when the photo is deleted from the gallery
+            "CREATE TABLE report_images (report INTEGER NOT NULL REFERENCES reports (id) ON DELETE CASCADE, image INTEGER NOT NULL, PRIMARY KEY (report, image))",
+            "CREATE INDEX report_images_image ON report_images (image)",
+        },
     };
 
     private static final int KEPT_CALLS = 100;
@@ -137,6 +146,7 @@ public class PhoneStore {
     private final PhoneMediaStore media = new PhoneMediaStore(this);
     private final PhoneMusicStore music;
     private final PhoneClipStore clips;
+    private final PhoneReportStore reports = new PhoneReportStore(this);
     private Connection connection;
 
     public PhoneStore(File file, Logger logger) {
@@ -184,6 +194,10 @@ public class PhoneStore {
 
     PhoneClipStore clips() {
         return clips;
+    }
+
+    PhoneReportStore reports() {
+        return reports;
     }
 
     public boolean isOpen() {
