@@ -248,6 +248,7 @@ src/main/java/me/tedecti/
 │   ├── PhoneNotes, PhoneNoteStore — заметки
 │   ├── PhoneGames, PhoneUno     — игры: экраны и кнопки
 │   ├── Chess, Uno               — правила и боты
+│   ├── PhoneActivity            — чем занят игрок в телефоне, для вида со стороны
 │   ├── PhoneSounds              — рингтоны и звуки уведомлений
 │   ├── PhonePrinter             — печать фото на карту
 │   ├── PhoneCalls               — звонки

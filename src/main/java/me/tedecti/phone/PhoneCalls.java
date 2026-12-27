@@ -145,6 +145,11 @@ class PhoneCalls implements PhoneModLink.Calls {
         return member != null && member.joined && calls.get(player.getUniqueId()).isLive();
     }
 
+    /** @return how a talk looks from the side, null if there is none */
+    String activity(Player player) {
+        return !isTalking(player) ? null : hasCamera(player) && member(player).camera != Camera.OFF ? PhoneActivity.VIDEO : PhoneActivity.CALL;
+    }
+
     /** @return the screen an opened phone starts with, null if the usual one */
     String startScreen(Player player) {
         Member member = member(player);
@@ -304,6 +309,7 @@ class PhoneCalls implements PhoneModLink.Calls {
                     member.lastCamera = member.camera;
                     member.camera = Camera.OFF;
                 }
+                phones.getItem().refresh(player);
             }
             case "callflip" -> {
                 if (member != null) switchCamera(player);

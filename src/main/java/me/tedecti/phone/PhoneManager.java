@@ -65,7 +65,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     public PhoneManager(BreadlandPlugin plugin) {
         this.plugin = plugin;
         this.settings = new PhoneSettings(plugin);
-        this.item = new PhoneItem(plugin, settings, player -> getUnread(player) > 0);
+        this.item = new PhoneItem(plugin, settings, player -> getUnread(player) > 0, this::activity);
         this.store = new PhoneStore(new File(plugin.getDataFolder(), "phone.db"), plugin.getLogger());
         this.printer = new PhonePrinter(plugin, store);
         this.social = new PhoneSocial(plugin, this, store, printer);
@@ -189,6 +189,8 @@ public class PhoneManager implements PhoneModLink.Taps {
         unread.remove(player.getUniqueId());
         lastPhoto.remove(player.getUniqueId());
         social.onQuit(player);
+        // It is saved with the player: next time the phone is down
+        item.refresh(player);
     }
 
     // --- The phone in the hand ---
@@ -201,7 +203,6 @@ public class PhoneManager implements PhoneModLink.Taps {
             player.sendActionBar(Component.text("Чтобы пользоваться телефоном, нужен мод Breadland Phone", NamedTextColor.YELLOW));
             return;
         }
-        item.refresh(player);
         String call = calls.startScreen(player);
         // The last line about a call or a message would be drawn over the raised phone
         player.sendActionBar(Component.empty());
@@ -211,16 +212,28 @@ public class PhoneManager implements PhoneModLink.Taps {
     /** Another slot is chosen: the phone locks, unless it is in the other hand and stays there. */
     void onSlotChange(Player player) {
         if (!item.isPhone(player.getInventory().getItemInOffHand())) unlocked.remove(player.getUniqueId());
+        // The slot changes only after this
+        if (isOpen(player)) plugin.getServer().getScheduler().runTask(plugin, () -> item.refresh(player));
+    }
+
+    /** @return what is seen from the side on the phone in the hand, null while it is down */
+    private String activity(Player player) {
+        Session session = sessions.get(player.getUniqueId());
+        String call = calls.activity(player);
+        if (session == null) return call;
+        return call != null && PhoneCalls.handles(session.screen) ? call : PhoneActivity.of(session.screen);
     }
 
     /** The mod has put the phone down by itself. */
     @Override
     public void close(Player player) {
         sessions.remove(player.getUniqueId());
+        item.refresh(player);
     }
 
     void putAway(Player player) {
         sessions.remove(player.getUniqueId());
+        item.refresh(player);
         mod.screenOff(player);
     }
 
@@ -243,6 +256,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         UUID id = player.getUniqueId();
         Session session = new Session(screen);
         sessions.put(id, session);
+        item.refresh(player);
         // A call can be answered on a locked phone
         if (screen.equals(LOCK)) unlocked.remove(id);
         else if (!PhoneCalls.handles(screen)) unlocked.put(id, screen);
@@ -425,7 +439,6 @@ public class PhoneManager implements PhoneModLink.Taps {
     }
 
     private void lookChanged(Player player, Session session) {
-        item.refresh(player);
         show(player, session.screen);
     }
 

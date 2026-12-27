@@ -15,21 +15,26 @@ import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /** The phone as an item. It only gives access: chats, settings and the rest belong to the player who holds it. */
 public class PhoneItem {
     /** The third text of the model data: by it the client mod knows a phone. For others it is just a clock. */
     private static final String MARK = "breadland:phone";
+    private static final int OFF_HAND = 40;
 
     private final NamespacedKey phoneKey;
     private final PhoneSettings settings;
     private final Predicate<Player> hasUnread;
+    private final Function<Player, String> activity;
 
-    public PhoneItem(Plugin plugin, PhoneSettings settings, Predicate<Player> hasUnread) {
+    /** @param activity what the player does in the phone, see {@link PhoneActivity}; null while it is down */
+    public PhoneItem(Plugin plugin, PhoneSettings settings, Predicate<Player> hasUnread, Function<Player, String> activity) {
         this.phoneKey = new NamespacedKey(plugin, "phone");
         this.settings = settings;
         this.hasUnread = hasUnread;
+        this.activity = activity;
     }
 
     public ItemStack create(Player owner) {
@@ -39,7 +44,7 @@ public class PhoneItem {
         meta.lore(List.of(Component.text("ПКМ — открыть", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false)));
         meta.setMaxStackSize(1);
         meta.getPersistentDataContainer().set(phoneKey, PersistentDataType.BYTE, (byte) 1);
-        applyLook(meta, owner);
+        applyLook(meta, owner, false);
         item.setItemMeta(meta);
         return item;
     }
@@ -66,32 +71,33 @@ public class PhoneItem {
         PlayerInventory inventory = player.getInventory();
         ItemStack[] items = inventory.getContents();
         for (int slot = 0; slot < items.length; slot++) {
-            if (isPhone(items[slot]) && updateLook(items[slot], player)) inventory.setItem(slot, items[slot]);
+            boolean held = slot == inventory.getHeldItemSlot() || slot == OFF_HAND;
+            if (isPhone(items[slot]) && updateLook(items[slot], player, held)) inventory.setItem(slot, items[slot]);
         }
     }
 
-    private boolean updateLook(ItemStack item, Player player) {
-        boolean changed = updateMeta(item, player);
+    private boolean updateLook(ItemStack item, Player player, boolean held) {
+        boolean changed = updateMeta(item, player, held);
         // Phones from the time when the server drew calls on a map
         if (!item.hasData(DataComponentTypes.MAP_ID)) return changed;
         item.unsetData(DataComponentTypes.MAP_ID);
         return true;
     }
 
-    private boolean updateMeta(ItemStack item, Player player) {
+    private boolean updateMeta(ItemStack item, Player player, boolean held) {
         ItemMeta meta = item.getItemMeta();
         CustomModelDataComponent data = meta.getCustomModelDataComponent();
-        if (!meta.hasItemModel() && data.getStrings().equals(look(player)) && data.getFlags().equals(badge(player))) return false;
-        applyLook(meta, player);
+        if (!meta.hasItemModel() && data.getStrings().equals(look(player, held)) && data.getFlags().equals(badge(player))) return false;
+        applyLook(meta, player, held);
         item.setItemMeta(meta);
         return true;
     }
 
-    private void applyLook(ItemMeta meta, Player player) {
+    private void applyLook(ItemMeta meta, Player player, boolean held) {
         // Phones from the time of the resource pack had a model that is now only in the mod
         meta.setItemModel(null);
         CustomModelDataComponent data = meta.getCustomModelDataComponent();
-        data.setStrings(look(player));
+        data.setStrings(look(player, held));
         data.setFlags(badge(player));
         meta.setCustomModelDataComponent(data);
     }
@@ -100,8 +106,13 @@ public class PhoneItem {
         return List.of(hasUnread.test(player));
     }
 
-    /** The order matters: the item model reads the case from index 0 and the wallpaper from index 1. */
-    private List<String> look(Player player) {
-        return List.of(settings.getCase(player), settings.getWallpaper(player), MARK);
+    /**
+     * The order matters: the item model reads the case from index 0 and the wallpaper from index 1. What the player does in the
+     * phone comes with the player: in other hands the mod does not believe it.
+     */
+    private List<String> look(Player player, boolean held) {
+        String doing = held ? activity.apply(player) : null;
+        return doing == null ? List.of(settings.getCase(player), settings.getWallpaper(player), MARK)
+            : List.of(settings.getCase(player), settings.getWallpaper(player), MARK, doing, player.getUniqueId().toString());
     }
 }
