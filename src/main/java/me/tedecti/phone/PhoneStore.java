@@ -188,6 +188,9 @@ public class PhoneStore {
             connection = DriverManager.getConnection("jdbc:sqlite:" + file.getAbsolutePath());
             try (Statement statement = connection.createStatement()) {
                 statement.execute("PRAGMA journal_mode = WAL");
+                // Does not wait for the disk after every message. A crash of the server loses nothing; if the power goes out,
+                // the last messages may be lost, but the file stays whole
+                statement.execute("PRAGMA synchronous = NORMAL");
                 statement.execute("PRAGMA foreign_keys = ON");
                 for (String sql : SCHEMA) {
                     statement.execute(sql);

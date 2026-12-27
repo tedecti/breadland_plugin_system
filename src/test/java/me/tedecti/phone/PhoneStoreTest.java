@@ -12,6 +12,8 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,6 +41,29 @@ class PhoneStoreTest {
     @AfterEach
     void close() {
         db.close();
+    }
+
+    @Test
+    void writesDoNotWaitForTheDisk() throws Exception {
+        assertEquals("wal", db.first(row -> row.getString(1), "PRAGMA journal_mode"));
+        assertEquals("1", db.first(row -> row.getString(1), "PRAGMA synchronous"));
+        int writes = 300;
+        CountDownLatch done = new CountDownLatch(writes);
+        long from = System.nanoTime();
+        for (int i = 0; i < writes; i++) {
+            String name = "Ann" + i;
+            db.run(store -> {
+                store.savePlayer(ANN, name);
+                return name;
+            }, saved -> done.countDown());
+        }
+        assertTrue(done.await(30, TimeUnit.SECONDS));
+        System.out.printf("A write takes %.3f ms%n", (System.nanoTime() - from) / 1e6 / writes);
+        // What is written is there after the file is opened again
+        db.close();
+        db = new PhoneStore(new File(folder, "phone.db"), Logger.getLogger("test"));
+        assertEquals("Ann299", db.getPlayer(ANN).name());
+        assertEquals("ok", db.first(row -> row.getString(1), "PRAGMA integrity_check"));
     }
 
     @Test
