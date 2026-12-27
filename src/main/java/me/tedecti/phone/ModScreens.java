@@ -133,6 +133,13 @@ final class ModScreens {
                             out.writeBoolean(line.share().video());
                             text(out, line.share().action());
                         }
+                        out.writeLong(line.id());
+                        out.writeByte(line.reactions().size());
+                        for (PhonePage.Reaction reaction : line.reactions()) {
+                            out.writeByte(reaction.kind());
+                            out.writeShort(Math.min(reaction.count(), 9999));
+                            out.writeBoolean(reaction.mine());
+                        }
                     }
                     text(out, chat.older());
                     out.writeBoolean(chat.header() != null);
@@ -142,6 +149,7 @@ final class ModScreens {
                         text(out, chat.header().call());
                         text(out, chat.header().video());
                     }
+                    text(out, chat.react());
                     text(out, chat.question());
                     buttons(out, chat.buttons());
                 }

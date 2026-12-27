@@ -294,11 +294,15 @@ class PhoneMedia {
     private PhonePage comments(PhoneStore db, Viewer viewer, int id, int pages) throws SQLException {
         if (db.media().getPost(viewer.id(), id) == null) return null;
         int size = PhoneSocial.messagesOn(pages);
-        List<Message> comments = db.media().getComments(viewer.id(), id, size + 1);
+        List<PhoneMediaStore.Comment> comments = db.media().getComments(viewer.id(), id, size + 1);
         boolean hasMore = comments.size() > size;
+        List<PhonePage.Line> lines = new ArrayList<>();
+        for (PhoneMediaStore.Comment each : hasMore ? comments.subList(1, comments.size()) : comments) {
+            lines.add(new PhonePage.Line(each.author(), each.authorName(), each.text(), phones.getTime().shortTime(each.at()), 0, "contact/" + each.author(), null, null, each.id(),
+                each.likes() == 0 ? List.of() : List.of(new PhonePage.Reaction(0, each.likes(), each.liked()))));
+        }
         return new ChatPage("Комментарии", "post/" + id, null, "comment/" + id, "Комментарий", maxCommentLength, null, true,
-            social.lines(hasMore ? comments.subList(1, comments.size()) : comments, "contact/", null, 0, java.util.Map.of()),
-            PhoneSocial.older("comments/" + id, pages, hasMore), null, null, List.of());
+            lines, PhoneSocial.older("comments/" + id, pages, hasMore), null, "likecomment/" + id + "/", null, List.of());
     }
 
     // --- Buttons ---
@@ -349,6 +353,11 @@ class PhoneMedia {
                 }, done -> phones.show(player, again));
             }
             case "comment" -> comment(player, id, input);
+            case "likecomment" -> {
+                String screen = phones.getScreen(player);
+                social.act(player, db -> db.media().toggleCommentLike(self, id, second),
+                    done -> phones.show(player, screen != null && PhoneSocial.isPage(screen, "comments/" + id) ? screen : "comments/" + id));
+            }
             default -> {
                 return false;
             }

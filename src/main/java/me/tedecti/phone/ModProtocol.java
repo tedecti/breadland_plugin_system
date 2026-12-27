@@ -12,7 +12,7 @@ import java.util.UUID;
  * byte with its length and UTF-8.
  */
 final class ModProtocol {
-    static final int VERSION = 9;
+    static final int VERSION = 10;
     static final String CONTROL = "breadland:phone";
     static final String VIDEO = "breadland:video";
     static final int MAX_JPEG = 30_000;

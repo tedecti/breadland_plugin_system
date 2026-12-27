@@ -175,6 +175,51 @@ class PhoneStoreTest {
     }
 
     @Test
+    void reactionsToMessages() throws SQLException {
+        db.addContact(ANN, BOB);
+        db.addContact(BOB, ANN);
+        long chat = db.openDirectChat(ANN, BOB).id();
+        db.send(ANN, chat, "hi", 0, 0, 5);
+        long message = db.getMessages(ANN, chat, 1).getFirst().id();
+        assertTrue(db.reactions().toggle(BOB, chat, message, 0));
+        assertTrue(db.reactions().toggle(ANN, chat, message, 0));
+        assertEquals(List.of(new PhoneReactionStore.Reaction(0, 2, true)), db.reactions().of(ANN, chat, message).get(message));
+        // Another one replaces it, the same one takes it back
+        db.reactions().toggle(BOB, chat, message, 3);
+        assertEquals(List.of(new PhoneReactionStore.Reaction(0, 1, true), new PhoneReactionStore.Reaction(3, 1, false)), db.reactions().of(ANN, chat, message).get(message));
+        db.reactions().toggle(ANN, chat, message, 0);
+        assertEquals(List.of(new PhoneReactionStore.Reaction(3, 1, true)), db.reactions().of(BOB, chat, message).get(message));
+        // Not strangers, not unknown kinds, not a message of another chat
+        assertFalse(db.reactions().toggle(EVE, chat, message, 0));
+        assertFalse(db.reactions().toggle(ANN, chat, message, PhoneReactionStore.KINDS));
+        long other = db.openDirectChat(EVE, BOB).id();
+        db.send(EVE, other, "psst", 0, 0, 5);
+        assertFalse(db.reactions().toggle(EVE, other, message, 0));
+        // Bob has not accepted this chat yet
+        assertFalse(db.reactions().toggle(BOB, other, db.getMessages(EVE, other, 1).getFirst().id(), 0));
+        db.setBlocked(BOB, ANN, true);
+        assertFalse(db.reactions().toggle(ANN, chat, message, 0));
+    }
+
+    @Test
+    void likesOfComments() throws SQLException {
+        long post = db.media().addPost(ANN, "post", 0, 0), another = db.media().addPost(ANN, "another", 0, 0);
+        db.media().addComment(BOB, post, "nice");
+        long comment = db.media().getComments(ANN, post, 10).getFirst().id();
+        assertTrue(db.media().toggleCommentLike(ANN, post, comment));
+        assertTrue(db.media().toggleCommentLike(EVE, post, comment));
+        assertEquals(2, db.media().getComments(ANN, post, 10).getFirst().likes());
+        assertTrue(db.media().getComments(ANN, post, 10).getFirst().liked());
+        assertFalse(db.media().getComments(BOB, post, 10).getFirst().liked());
+        db.media().toggleCommentLike(ANN, post, comment);
+        assertEquals(1, db.media().getComments(ANN, post, 10).getFirst().likes());
+        assertFalse(db.media().toggleCommentLike(ANN, another, comment));
+        // Everything goes with the post
+        assertTrue(db.media().deletePost(ANN, false, post));
+        assertEquals("0", db.first(row -> row.getString(1), "SELECT COUNT(*) FROM comment_likes"));
+    }
+
+    @Test
     void notesAndGames() throws SQLException {
         long note = db.notes().add(ANN, 2);
         db.notes().save(ANN, note, "one\ntwo");

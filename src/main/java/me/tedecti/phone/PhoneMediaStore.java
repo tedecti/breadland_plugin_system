@@ -30,6 +30,9 @@ public class PhoneMediaStore {
     /** The video of a post in the video app. @param size of the file in bytes */
     public record Clip(long id, int size, int millis) {}
 
+    /** @param liked by the reader */
+    public record Comment(long id, UUID author, String authorName, String text, long at, int likes, boolean liked) {}
+
     public record Post(long id, UUID author, String authorName, String text, long image, long at, int likes, boolean liked, int comments, Clip clip, int category) {}
 
     /** Photos taken before the client mod are 128 x 128 PNG files, the new ones are JPEG. */
@@ -286,10 +289,19 @@ public class PhoneMediaStore {
     }
 
     /** The last comments, from old to new, in the form of chat messages. */
-    public List<PhoneStore.Message> getComments(UUID reader, long post, int limit) throws SQLException {
-        return store.list(row -> new PhoneStore.Message(row.getLong("id"), PhoneStore.uuid(row.getString("author")), row.getString("name"), row.getString("text"),
-                row.getLong("posted_at"), 0, null),
-            "SELECT c.id, c.author, p.name, c.text, c.posted_at FROM comments c LEFT JOIN players p ON p.id = c.author WHERE c.post = ?"
-                + " AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.owner = ? AND b.blocked = c.author) ORDER BY c.id DESC LIMIT ?", post, reader, limit).reversed();
+    public List<Comment> getComments(UUID reader, long post, int limit) throws SQLException {
+        return store.list(row -> new Comment(row.getLong("id"), PhoneStore.uuid(row.getString("author")), row.getString("name"), row.getString("text"),
+                row.getLong("posted_at"), row.getInt("likes"), row.getBoolean("liked")),
+            "SELECT c.id, c.author, p.name, c.text, c.posted_at, (SELECT COUNT(*) FROM comment_likes WHERE comment = c.id) AS likes,"
+                + " EXISTS (SELECT 1 FROM comment_likes WHERE comment = c.id AND player = r.id) AS liked"
+                + " FROM (SELECT ? AS id) r JOIN comments c LEFT JOIN players p ON p.id = c.author WHERE c.post = ?"
+                + " AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.owner = r.id AND b.blocked = c.author) ORDER BY c.id DESC LIMIT ?", reader, post, limit).reversed();
+    }
+
+    /** @return false if there is no such comment under a post that this player sees */
+    public boolean toggleCommentLike(UUID player, long post, long comment) throws SQLException {
+        if (getPost(player, post) == null || !store.exists("SELECT 1 FROM comments WHERE id = ? AND post = ?", comment, post)) return false;
+        if (store.update("DELETE FROM comment_likes WHERE comment = ? AND player = ?", comment, player) == 0) store.update("INSERT INTO comment_likes VALUES (?, ?)", comment, player);
+        return true;
     }
 }

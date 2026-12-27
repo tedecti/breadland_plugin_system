@@ -255,6 +255,28 @@ public class PhoneManager implements PhoneModLink.Taps {
         return session == null ? null : session.screen;
     }
 
+    /**
+     * What is on the screen in the hand of the player, also while the phone is lowered: the last screen stays on it.
+     *
+     * @return null if there is nothing, or if a talk is shown instead
+     */
+    String getVisible(Player player) {
+        String open = getScreen(player);
+        if (open != null) return open;
+        return mod.isReady(player) && !calls.isTalking(player) && item.isHolding(player) ? unlocked.get(player.getUniqueId()) : null;
+    }
+
+    /** Something has changed on the screen that the player sees. A lowered phone stays down. */
+    void showAgain(Player player) {
+        UUID id = player.getUniqueId();
+        String screen = getVisible(player);
+        if (screen == null) return;
+        if (isOpen(player)) show(player, screen);
+        else if (PhoneSocial.handles(screen)) {
+            social.open(player, screen, PhoneSocial.Notice.NONE, () -> !isOpen(player) && screen.equals(getVisible(player)), page -> send(player, screen, false, page));
+        }
+    }
+
     public void show(Player player, String screen) {
         show(player, screen, PhoneSocial.Notice.NONE);
     }

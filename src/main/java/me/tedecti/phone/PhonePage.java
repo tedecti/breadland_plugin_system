@@ -104,8 +104,12 @@ public sealed interface PhonePage {
      * @param status shown below our own message: whether it has been read; null for nothing
      * @param action what a tap on the message does
      * @param share  a post in the message, null if there is none
+     * @param id     its number, 0 if nobody can react to it
      */
-    record Line(UUID sender, String name, String text, String time, long image, String action, String status, Share share) {}
+    record Line(UUID sender, String name, String text, String time, long image, String action, String status, Share share, long id, List<Reaction> reactions) {}
+
+    /** @param kind one of {@link PhoneReactionStore}; a comment has only the first one, a heart */
+    record Reaction(int kind, int count, boolean mine) {}
 
     /**
      * Who a chat is with, for its header.
@@ -128,10 +132,11 @@ public sealed interface PhonePage {
      * @param lines     from old to new
      * @param older     leads to the same chat with more messages, null if these are all
      * @param header    null if this is not a chat: then there is only the title
+     * @param react     where a reaction leads: the number of the message is added, and in a chat also the kind; null if one may not react
      * @param question  shown with the buttons in place of the text field, for a chat that has not been accepted yet; null for nothing
      */
     record ChatPage(String title, String back, String details, String send, String hint, int maxLength, String attach, boolean names,
-                    List<Line> lines, String older, Header header, String question, List<Button> buttons) implements PhonePage {}
+                    List<Line> lines, String older, Header header, String react, String question, List<Button> buttons) implements PhonePage {}
 
     record Thumbnail(long image, String action) {}
 

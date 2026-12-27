@@ -45,6 +45,8 @@ public class PhoneSocial {
     private static final String CALLS = "app/calls";
     private static final int MAX_GROUP_TITLE = 24;
     private static final int MAX_NAME = 16;
+    /** The chat is sent anew to everyone who reads it, so not too often. In milliseconds. */
+    private static final int REACTION_PAUSE = 200;
     static final int ROWS_ON_PAGE = 30;
     private static final int MESSAGES_ON_PAGE = 60;
     /** A message to a client has a limit of a megabyte. */
@@ -77,6 +79,7 @@ public class PhoneSocial {
     private final PhoneStore store;
     private final PhoneMedia media;
     private final Map<UUID, Long> lastSent = new HashMap<>();
+    private final Map<UUID, Long> lastReaction = new HashMap<>();
     private int maxLength;
     private int maxMembers;
     private int requestLimit;
@@ -121,6 +124,7 @@ public class PhoneSocial {
 
     public void onQuit(Player player) {
         lastSent.remove(player.getUniqueId());
+        lastReaction.remove(player.getUniqueId());
         media.forget(player.getUniqueId());
     }
 
@@ -168,14 +172,16 @@ public class PhoneSocial {
         }, loaded -> {
             for (UUID id : loaded.toldSeen()) {
                 Player other = plugin.getServer().getPlayer(id);
-                String shown = other == null ? null : phones.getScreen(other);
-                if (shown != null && isPage(shown, "chat/" + number(screen.split("/"), 1))) phones.show(other, shown);
+                String shown = other == null ? null : phones.getVisible(other);
+                if (shown != null && isPage(shown, "chat/" + number(screen.split("/"), 1))) phones.showAgain(other);
             }
             if (!player.isOnline()) return;
             phones.setUnread(player, loaded.unread());
             if (!isWanted.getAsBoolean()) return;
             // Nothing there any more, for example the player has been removed from the group
             if (loaded.page() == null) {
+                // A lowered phone is not raised because of it
+                if (!phones.isOpen(player)) return;
                 String fallback = PhoneMedia.fallback(screen);
                 phones.show(player, fallback != null ? fallback : isPage(screen, CHATS) ? PhoneManager.HOME : CHATS);
                 return;
@@ -333,8 +339,9 @@ public class PhoneSocial {
         List<Button> answers = accepted ? List.of() : List.of(new Button("Принять", "acceptrequest/" + chatId, false), new Button("Удалить", "declinerequest/" + chatId, true));
         String sentStatus = !chat.group() && chat.other() != null && !db.isAccepted(chat.other(), chatId) ? "Запрос отправлен" : "Отправлено";
         return new ChatPage(chat.title(), accepted ? CHATS : "requests", chat.group() ? "group/" + chatId : "contact/" + chat.other(), "send/" + chatId, "Сообщение", maxLength,
-            "attach/" + chatId, chat.group(), lines(shown, null, "shot/" + chatId + "/", chatId, statuses(shown, viewer.id(), chat.group(), sentStatus, db.getSeen(viewer.id(), chatId))),
-            older(self, pages, hasMore), header, question, answers);
+            "attach/" + chatId, chat.group(), lines(shown, "shot/" + chatId + "/", chatId, statuses(shown, viewer.id(), chat.group(), sentStatus, db.getSeen(viewer.id(), chatId)),
+                shown.isEmpty() ? Map.of() : db.reactions().of(viewer.id(), chatId, shown.getFirst().id())),
+            older(self, pages, hasMore), header, db.reactions().isAllowed(viewer.id(), chatId) ? "react/" + chatId + "/" : null, question, answers);
     }
 
     /** What to write under our messages: under the last one that was read, and under the last one if it was not. */
@@ -357,14 +364,15 @@ public class PhoneSocial {
     }
 
     /** @param toSender where a tap on a text leads, null for nowhere. @param toPhoto the same for a photo. @param chat where to come back from a post in a message. @param statuses by the message */
-    List<PhonePage.Line> lines(List<Message> messages, String toSender, String toPhoto, long chat, Map<Long, String> statuses) {
+    private List<PhonePage.Line> lines(List<Message> messages, String toPhoto, long chat, Map<Long, String> statuses, Map<Long, List<PhoneReactionStore.Reaction>> reactions) {
         List<PhonePage.Line> lines = new ArrayList<>();
         long previous = 0;
         for (Message message : messages) {
-            String action = message.image() != 0 && toPhoto != null ? toPhoto + message.id() : toSender != null && message.sender() != null ? toSender + message.sender() : null;
+            String action = message.image() != 0 ? toPhoto + message.id() : null;
+            List<PhonePage.Reaction> shown = reactions.getOrDefault(message.id(), List.of()).stream().map(each -> new PhonePage.Reaction(each.kind(), each.count(), each.mine())).toList();
             lines.add(new PhonePage.Line(message.sender(), message.senderName(), message.text(),
                 message.at() - previous > SILENCE_MILLIS ? phones.getTime().messageTime(message.at()) : null, message.image(), action, statuses.get(message.id()),
-                share(message.post(), chat)));
+                share(message.post(), chat), message.sender() == null ? 0 : message.id(), shown));
             previous = message.at();
         }
         return lines;
@@ -459,6 +467,7 @@ public class PhoneSocial {
         if (media.click(player, parts, input)) return true;
         switch (parts[0]) {
             case "send" -> send(player, chatId, clean(input, maxLength));
+            case "react" -> react(player, chatId, number(parts, 2), number(parts, 3));
             case "pin" -> act(player, db -> db.togglePin(self, chatId, MAX_PINNED), status ->
                 phones.show(player, CHATS, Notice.of(status == Status.FULL ? "Закрепить можно не больше " + MAX_PINNED + " чатов" : "")));
             case "acceptrequest" -> act(player, db -> {
@@ -524,6 +533,21 @@ public class PhoneSocial {
             }
         }
         return true;
+    }
+
+    /** Those who read this chat now see the reaction at once; nobody is disturbed because of it. */
+    private void react(Player player, int chatId, int message, int kind) {
+        long now = System.currentTimeMillis();
+        if (now - lastReaction.getOrDefault(player.getUniqueId(), 0L) < REACTION_PAUSE) return;
+        lastReaction.put(player.getUniqueId(), now);
+        UUID self = player.getUniqueId();
+        query(db -> db.reactions().toggle(self, chatId, message, kind) ? db.getMembers(chatId).stream().map(Person::id).toList() : List.<UUID>of(), members -> {
+            for (UUID id : members) {
+                Player reader = plugin.getServer().getPlayer(id);
+                String screen = reader == null ? null : phones.getVisible(reader);
+                if (screen != null && isPage(screen, "chat/" + chatId)) phones.showAgain(reader);
+            }
+        });
     }
 
     private void send(Player player, int chatId, String text) {
@@ -608,9 +632,10 @@ public class PhoneSocial {
             phones.setUnread(player, unread);
             boolean request = sent.requests().contains(id);
 
-            String screen = phones.getScreen(player);
+            // The chat on a lowered phone is in sight too
+            String screen = phones.getVisible(player);
             boolean reading = screen != null && isPage(screen, "chat/" + sent.chat().id());
-            if (reading || PhoneManager.LOCK.equals(screen) || PhoneManager.HOME.equals(screen) || CHATS.equals(screen) || "requests".equals(screen)) phones.show(player, screen);
+            if (reading || PhoneManager.LOCK.equals(screen) || PhoneManager.HOME.equals(screen) || CHATS.equals(screen) || "requests".equals(screen)) phones.showAgain(player);
             // A stranger is heard once
             if (reading || !phones.canNotify(player)) return;
             if (!request) phones.notifyMessage(player, sender, from, text);

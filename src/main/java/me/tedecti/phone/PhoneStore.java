@@ -160,6 +160,12 @@ public class PhoneStore {
             "CREATE INDEX chess_white ON chess (white)",
             "CREATE INDEX chess_black ON chess (black)",
         },
+        {
+            // The kinds are those of PhoneReactionStore
+            "CREATE TABLE reactions (message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE, player TEXT NOT NULL, kind INTEGER NOT NULL,"
+                + " PRIMARY KEY (message, player)) WITHOUT ROWID",
+            "CREATE TABLE comment_likes (comment INTEGER NOT NULL REFERENCES comments (id) ON DELETE CASCADE, player TEXT NOT NULL, PRIMARY KEY (comment, player)) WITHOUT ROWID",
+        },
     };
 
     private static final int KEPT_CALLS = 100;
@@ -173,6 +179,7 @@ public class PhoneStore {
     private final PhoneClipStore clips;
     private final PhoneReportStore reports = new PhoneReportStore(this);
     private final PhoneNoteStore notes = new PhoneNoteStore(this);
+    private final PhoneReactionStore reactions = new PhoneReactionStore(this);
     private final PhoneChessStore chess = new PhoneChessStore(this);
     private Connection connection;
     /** Null in tests. */
@@ -234,6 +241,10 @@ public class PhoneStore {
 
     PhoneReportStore reports() {
         return reports;
+    }
+
+    PhoneReactionStore reactions() {
+        return reactions;
     }
 
     PhoneNoteStore notes() {
