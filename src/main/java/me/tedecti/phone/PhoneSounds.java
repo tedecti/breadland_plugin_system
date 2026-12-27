@@ -2,6 +2,7 @@ package me.tedecti.phone;
 
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
+import net.kyori.adventure.sound.SoundStop;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
@@ -9,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Ringtones and sounds of messages. They are played with the sounds of the game, so nobody has to download anything.
+ * Ringtones and sounds of messages. They are played with the sounds of the game or of the mod, so nobody has to download anything.
  *
  * <p>A melody is written in ticks: "0:14 4:18" is the 14th note at once and the 18th after four ticks. Notes are those of a
  * note block, from 0 to 24.</p>
@@ -19,7 +20,7 @@ final class PhoneSounds {
     static final Map<String, String> RINGTONES = PhoneSettings.ordered("classic", "Классика", "marimba", "Маримба", "retro", "Ретро", "arcade", "Аркада",
         "harp", "Арфа", "bells", "Колокола", "horn", "Горн", "silent", "Без звука");
     static final Map<String, String> SOUNDS = PhoneSettings.ordered("bell", "Колокольчик", "ding", "Динь", "drop", "Капля", "coin", "Монетка", "chirp", "Щебет",
-        "knock", "Стук", "villager", "Житель", "silent", "Без звука");
+        "knock", "Стук", "villager", "Житель", "litvin", "Литвин", "silent", "Без звука");
     static final String SILENT = "silent";
 
     /** @param melody for each second of ringing, over and over */
@@ -41,7 +42,9 @@ final class PhoneSounds {
         Map.entry("coin", new Tone("block.note_block.bit", 0.35f, List.of("0:17 2:22"))),
         Map.entry("chirp", new Tone("block.note_block.flute", 0.6f, List.of("0:20 2:24 4:20 6:24"))),
         Map.entry("knock", new Tone("block.note_block.basedrum", 0.9f, List.of("0:12 3:12 6:12"))),
-        Map.entry("villager", new Tone("entity.villager.yes", 0.7f, List.of("0:12")))
+        Map.entry("villager", new Tone("entity.villager.yes", 0.7f, List.of("0:12"))),
+        // From the mod. One that is older knows no such sound and stays silent
+        Map.entry("litvin", new Tone("breadland_phone:notification.litvin", 0.8f, List.of("0:12")))
     );
 
     private final Plugin plugin;
@@ -56,9 +59,12 @@ final class PhoneSounds {
         if (tone == null) return;
         String melody = tone.melody.get(Math.floorMod(second, tone.melody.size()));
         if (melody.isEmpty()) return;
+        Key key = Key.key(tone.sound);
+        // It is long: several messages in a row must not sound all at once
+        if (!key.namespace().equals(Key.MINECRAFT_NAMESPACE)) player.stopSound(SoundStop.named(key));
         for (String each : melody.split(" ")) {
             int colon = each.indexOf(':'), delay = Integer.parseInt(each.substring(0, colon));
-            Sound note = Sound.sound(Key.key("minecraft", tone.sound), Sound.Source.PLAYER, tone.volume, pitch(Integer.parseInt(each.substring(colon + 1))));
+            Sound note = Sound.sound(key, Sound.Source.PLAYER, tone.volume, pitch(Integer.parseInt(each.substring(colon + 1))));
             if (delay == 0) player.playSound(note, Sound.Emitter.self());
             else plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
                 if (player.isOnline()) player.playSound(note, Sound.Emitter.self());
