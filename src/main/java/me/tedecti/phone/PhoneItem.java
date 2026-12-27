@@ -50,8 +50,8 @@ public class PhoneItem {
     }
 
     public boolean isPhone(ItemStack item) {
-        return item != null && item.getType() == Material.CLOCK && item.hasItemMeta()
-            && item.getItemMeta().getPersistentDataContainer().has(phoneKey, PersistentDataType.BYTE);
+        // Asked many times a tick: the view does not copy the item, as its meta would
+        return item != null && item.getType() == Material.CLOCK && item.getPersistentDataContainer().has(phoneKey, PersistentDataType.BYTE);
     }
 
     public boolean isHolding(Player player) {

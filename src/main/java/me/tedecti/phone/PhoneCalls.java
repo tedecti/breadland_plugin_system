@@ -466,6 +466,7 @@ class PhoneCalls implements PhoneModLink.Calls {
     void tick() {
         tick++;
         mod().tick();
+        if (calls.isEmpty()) return;
         Set<Call> all = new HashSet<>(calls.values());
         for (Call call : all) {
             if (tick % 20 == 0) tickSecond(call);

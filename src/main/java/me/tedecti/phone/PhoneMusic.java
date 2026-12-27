@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.logging.Level;
@@ -94,6 +95,9 @@ class PhoneMusic {
     private final ScheduledExecutorService player = Executors.newSingleThreadScheduledExecutor(runnable -> thread(runnable, "breadland-music", Thread.MAX_PRIORITY));
     private final ExecutorService converter = Executors.newSingleThreadExecutor(runnable -> thread(runnable, "breadland-music-converter", Thread.MIN_PRIORITY));
 
+    /** Null while there is no music at all: then the thread sleeps. */
+    private ScheduledFuture<?> sending;
+
     private boolean enabled;
     private String minRole, noAccess;
     private int uploadsPerDay, maxTracks, maxBytes, maxSeconds;
@@ -104,7 +108,6 @@ class PhoneMusic {
         this.phones = phones;
         this.social = social;
         this.speaker = speaker;
-        player.scheduleAtFixedRate(this::sendPackets, 0, MusicSpeaker.FRAME_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     private static Thread thread(Runnable runnable, String name, int priority) {
@@ -310,6 +313,7 @@ class PhoneMusic {
         if (source == null) return;
         source.follow(player, hiddenFrom(player));
         playing.put(player.getUniqueId(), new Playing(track, sound, source));
+        startSending();
         tell(player);
     }
 
@@ -378,7 +382,22 @@ class PhoneMusic {
     }
 
     /** In its own thread, fifty times a second. */
+    private synchronized void startSending() {
+        if (sending == null) sending = player.scheduleAtFixedRate(this::sendPackets, 0, MusicSpeaker.FRAME_MILLIS, TimeUnit.MILLISECONDS);
+    }
+
+    /** Music that began at this very moment is in the map already, and it is not left without packets. */
+    private synchronized void stopSending() {
+        if (sending == null || !playing.isEmpty()) return;
+        sending.cancel(false);
+        sending = null;
+    }
+
     private void sendPackets() {
+        if (playing.isEmpty()) {
+            stopSending();
+            return;
+        }
         playing.forEach((id, now) -> {
             if (now.paused) return;
             try {

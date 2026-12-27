@@ -6,7 +6,10 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.messaging.PluginMessageListener;
 
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -56,7 +59,7 @@ class PhoneModLink implements PluginMessageListener {
         long refilledAt;
         final ModViewer viewer = new ModViewer();
         // Photos the mod has already; it keeps them until it leaves
-        final java.util.Set<Long> images = new java.util.HashSet<>();
+        final Set<Long> images = new HashSet<>();
         /** The last video asked for. */
         long clip;
         double taps = MAX_TAPS;
@@ -68,6 +71,8 @@ class PhoneModLink implements PluginMessageListener {
     private final Taps taps;
     private final PhoneStats stats;
     private final Map<UUID, Client> clients = new HashMap<>();
+    /** Those who have said hello and are not answered yet. */
+    private final Set<UUID> waiting = new HashSet<>();
     private boolean enabled;
     private int width, height, fps, kbps;
 
@@ -96,10 +101,12 @@ class PhoneModLink implements PluginMessageListener {
         plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin);
         plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin);
         clients.clear();
+        waiting.clear();
     }
 
     void onQuit(Player player) {
         clients.remove(player.getUniqueId());
+        waiting.remove(player.getUniqueId());
     }
 
     /** @return whether this player's phone can send and show real video */
@@ -182,11 +189,13 @@ class PhoneModLink implements PluginMessageListener {
 
     /** The client names its channels after it joins, and only then it can be answered. */
     void tick() {
-        for (Map.Entry<UUID, Client> entry : clients.entrySet()) {
-            Client client = entry.getValue();
-            if (client.answered) continue;
-            Player player = plugin.getServer().getPlayer(entry.getKey());
+        if (waiting.isEmpty()) return;
+        for (Iterator<UUID> all = waiting.iterator(); all.hasNext(); ) {
+            UUID id = all.next();
+            Client client = clients.get(id);
+            Player player = plugin.getServer().getPlayer(id);
             if (player == null || !player.getListeningPluginChannels().contains(ModProtocol.CONTROL)) continue;
+            all.remove();
             client.answered = true;
             send(player, ModProtocol.CONTROL, ModProtocol.hello(client.accepted, plugin.getPluginMeta().getVersion()));
         }
@@ -240,6 +249,7 @@ class PhoneModLink implements PluginMessageListener {
         Client client = new Client();
         client.accepted = hello.version() == ModProtocol.VERSION;
         clients.put(player.getUniqueId(), client);
+        waiting.add(player.getUniqueId());
         plugin.getLogger().info(player.getName() + " has the phone mod, protocol " + hello.version()
             + (client.accepted ? "" : " (this plugin needs " + ModProtocol.VERSION + ", so the phone does not work)"));
     }
