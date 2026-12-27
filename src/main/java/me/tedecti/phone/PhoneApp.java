@@ -12,9 +12,12 @@ public enum PhoneApp {
     CLIPS("clips", "TikTok", true),
     MUSIC("music", "Б.Музыка", true),
     REPORTS("reports", "Жалобы", true),
-    NOTES("notes", "Заметки", false),
-    CALCULATOR("calculator", "Кальк.", false),
-    GAMES("games", "Игры", false);
+    NOTES("notes", "Заметки", true),
+    CALCULATOR("calculator", "Кальк.", true),
+    GAMES("games", "Игры", true),
+    CLOCK("clock", "Часы", true),
+    BROWSER("browser", "Браузер", true),
+    STORE("store", "App Store", true);
 
     private final String id;
     private final String title;

@@ -30,7 +30,7 @@ public class PhoneMediaStore {
     /** The video of a post in the video app. @param size of the file in bytes */
     public record Clip(long id, int size, int millis) {}
 
-    public record Post(long id, UUID author, String authorName, String text, long image, long at, int likes, boolean liked, int comments, Clip clip) {}
+    public record Post(long id, UUID author, String authorName, String text, long image, long at, int likes, boolean liked, int comments, Clip clip, int category) {}
 
     /** Photos taken before the client mod are 128 x 128 PNG files, the new ones are JPEG. */
     private static final int MAX_SIDE = 512;
@@ -182,21 +182,21 @@ public class PhoneMediaStore {
     /** Posts by those the reader has blocked, or who have blocked the reader, are not shown. The first parameter is the reader. */
     private static final String POSTS = "SELECT p.id, p.author, a.name, p.text, p.image, p.posted_at,"
         + " (SELECT COUNT(*) FROM likes WHERE post = p.id) AS likes, EXISTS (SELECT 1 FROM likes WHERE post = p.id AND player = r.id) AS liked,"
-        + " (SELECT COUNT(*) FROM comments WHERE post = p.id) AS comments, k.id AS clip, k.size, k.millis"
+        + " (SELECT COUNT(*) FROM comments WHERE post = p.id) AS comments, k.id AS clip, k.size, k.millis, p.category"
         + " FROM (SELECT ? AS id) r JOIN posts p LEFT JOIN players a ON a.id = p.author LEFT JOIN clips k ON k.id = p.clip"
         + " WHERE NOT EXISTS (SELECT 1 FROM blocks b WHERE b.owner = r.id AND b.blocked = p.author OR b.owner = p.author AND b.blocked = r.id)";
 
     private static final PhoneStore.RowReader<Post> POST = row -> new Post(row.getLong("id"), PhoneStore.uuid(row.getString("author")), row.getString("name"),
         row.getString("text"), row.getLong("image"), row.getLong("posted_at"), row.getInt("likes"), row.getBoolean("liked"), row.getInt("comments"),
-        row.getLong("clip") == 0 ? null : new Clip(row.getLong("clip"), row.getInt("size"), row.getInt("millis")));
+        row.getLong("clip") == 0 ? null : new Clip(row.getLong("clip"), row.getInt("size"), row.getInt("millis")), row.getInt("category"));
 
     public Post getPost(UUID reader, long id) throws SQLException {
         return store.first(POST, POSTS + " AND p.id = ?", reader, id);
     }
 
-    /** The blog and the video app have a feed each. */
-    private static String kind(boolean clips) {
-        return clips ? " AND p.clip IS NOT NULL" : " AND p.clip IS NULL";
+    /** Each part of the blog and the video app have a feed of their own. @param feed see PhoneFeed */
+    private static String kind(int feed) {
+        return feed == PhoneFeed.CLIPS ? " AND p.clip IS NOT NULL" : " AND p.clip IS NULL AND p.category = " + feed;
     }
 
     public boolean canSeeClip(UUID reader, long clip) throws SQLException {
@@ -209,18 +209,18 @@ public class PhoneMediaStore {
     }
 
     /** Posts since the given moment, the latest first. */
-    public List<Post> getPostsSince(UUID reader, boolean clips, long since, int limit) throws SQLException {
-        return store.list(POST, POSTS + kind(clips) + " AND p.posted_at >= ? ORDER BY p.id DESC LIMIT ?", reader, since, limit);
+    public List<Post> getPostsSince(UUID reader, int feed, long since, int limit) throws SQLException {
+        return store.list(POST, POSTS + kind(feed) + " AND p.posted_at >= ? ORDER BY p.id DESC LIMIT ?", reader, since, limit);
     }
 
     /** The latest first. */
-    public List<Post> getPostsBefore(UUID reader, boolean clips, long id, int limit) throws SQLException {
-        return store.list(POST, POSTS + kind(clips) + " AND p.id < ? ORDER BY p.id DESC LIMIT ?", reader, id, limit);
+    public List<Post> getPostsBefore(UUID reader, int feed, long id, int limit) throws SQLException {
+        return store.list(POST, POSTS + kind(feed) + " AND p.id < ? ORDER BY p.id DESC LIMIT ?", reader, id, limit);
     }
 
     /** The oldest first. */
-    public List<Post> getPostsAfter(UUID reader, boolean clips, long id, int limit) throws SQLException {
-        return store.list(POST, POSTS + kind(clips) + " AND p.id > ? ORDER BY p.id LIMIT ?", reader, id, limit);
+    public List<Post> getPostsAfter(UUID reader, int feed, long id, int limit) throws SQLException {
+        return store.list(POST, POSTS + kind(feed) + " AND p.id > ? ORDER BY p.id LIMIT ?", reader, id, limit);
     }
 
     public long getLastPostId() throws SQLException {
@@ -256,9 +256,9 @@ public class PhoneMediaStore {
     }
 
     /** @param photo from the author's gallery, 0 for a post without one */
-    public long addPost(UUID author, String text, long photo) throws SQLException {
+    public long addPost(UUID author, String text, long photo, int category) throws SQLException {
         Photo found = photo == 0 ? null : getPhoto(author, photo);
-        store.update("INSERT INTO posts (author, text, image, posted_at) VALUES (?, ?, ?, ?)", author, text, found == null ? null : found.image(), System.currentTimeMillis());
+        store.update("INSERT INTO posts (author, text, image, posted_at, category) VALUES (?, ?, ?, ?, ?)", author, text, found == null ? null : found.image(), System.currentTimeMillis(), category);
         return store.lastId();
     }
 
@@ -288,7 +288,7 @@ public class PhoneMediaStore {
     /** The last comments, from old to new, in the form of chat messages. */
     public List<PhoneStore.Message> getComments(UUID reader, long post, int limit) throws SQLException {
         return store.list(row -> new PhoneStore.Message(row.getLong("id"), PhoneStore.uuid(row.getString("author")), row.getString("name"), row.getString("text"),
-                row.getLong("posted_at"), 0),
+                row.getLong("posted_at"), 0, null),
             "SELECT c.id, c.author, p.name, c.text, c.posted_at FROM comments c LEFT JOIN players p ON p.id = c.author WHERE c.post = ?"
                 + " AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.owner = ? AND b.blocked = c.author) ORDER BY c.id DESC LIMIT ?", post, reader, limit).reversed();
     }

@@ -2,8 +2,6 @@ package me.tedecti.phone;
 
 import me.tedecti.BreadlandPlugin;
 import me.tedecti.phone.voice.VoiceChatBridge;
-import net.kyori.adventure.key.Key;
-import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.ChatColor;
@@ -55,10 +53,14 @@ public class PhoneManager implements PhoneModLink.Taps {
     private final PhoneMusic music;
     private final PhoneClips clips;
     private final PhoneReports reports;
+    private final PhoneNotes notes;
+    private final PhoneGames games;
+    private final PhoneSounds sounds;
     private final Map<UUID, Integer> unread = new HashMap<>();
     private final BukkitTask secondTask;
     private final BukkitTask callTask;
     private long photoCooldownMillis;
+    private boolean browser;
 
     public PhoneManager(BreadlandPlugin plugin) {
         this.plugin = plugin;
@@ -72,6 +74,9 @@ public class PhoneManager implements PhoneModLink.Taps {
         this.music = new PhoneMusic(plugin, this, social, voice);
         this.clips = new PhoneClips(plugin, this, social);
         this.reports = new PhoneReports(plugin, this, social);
+        this.notes = new PhoneNotes(this, social);
+        this.games = new PhoneGames(plugin, this, social);
+        this.sounds = new PhoneSounds(plugin);
         this.mod = new PhoneModLink(plugin, calls, this);
         load();
         this.callTask = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
@@ -111,6 +116,8 @@ public class PhoneManager implements PhoneModLink.Taps {
         music.load(config);
         clips.load(config);
         reports.load(config);
+        notes.load(config);
+        browser = config.getBoolean("browser.enabled");
         printer.setNeedsMap(config.getBoolean("camera.print-needs-map"));
         photoCooldownMillis = Math.max(0, config.getLong("camera.cooldown-seconds")) * 1000;
     }
@@ -125,6 +132,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         callTask.cancel();
         calls.shutdown();
         music.shutdown();
+        games.shutdown();
         for (UUID id : Set.copyOf(sessions.keySet())) {
             Player player = plugin.getServer().getPlayer(id);
             if (player != null) putAway(player);
@@ -174,6 +182,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         calls.leave(player);
         music.onQuit(player);
         clips.forget(player.getUniqueId());
+        games.onQuit(player);
         mod.onQuit(player);
         sessions.remove(player.getUniqueId());
         unlocked.remove(player.getUniqueId());
@@ -245,13 +254,17 @@ public class PhoneManager implements PhoneModLink.Taps {
             music.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
         } else if (PhoneReports.handles(screen)) {
             reports.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
+        } else if (PhoneNotes.handles(screen)) {
+            notes.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
+        } else if (PhoneGames.handles(screen)) {
+            games.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
         } else if (PhoneClips.NEW.equals(screen)) {
             clips.open(player, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
         } else if (PhoneSocial.handles(screen)) {
             // The player may have gone to another screen while this one was loading
             social.open(player, screen, notice, () -> sessions.get(id) == session, page -> send(player, screen, true, page));
         } else {
-            send(player, screen, true, simplePage(screen));
+            send(player, screen, true, simplePage(player, screen));
         }
     }
 
@@ -261,14 +274,30 @@ public class PhoneManager implements PhoneModLink.Taps {
         if (page != null) send(player, screen, false, page);
     }
 
-    private static PhonePage simplePage(String screen) {
-        PhoneApp app = screen.startsWith("app/") ? PhoneApp.byId(screen.substring("app/".length())) : null;
-        if (app == null) return new PhonePage.HomePage();
+    private PhonePage simplePage(Player player, String screen) {
+        String[] path = screen.split("/");
+        PhoneApp app = path[0].equals("app") && path.length > 1 ? PhoneApp.byId(path[1]) : null;
+        if (app == null) return new PhonePage.HomePage(browser);
         return switch (app) {
-            case SETTINGS -> new PhonePage.SettingsPage();
+            case SETTINGS -> switch (path.length > 2 ? path[2] : "") {
+                case "ringtone" -> sounds("Рингтон", "ringtone/", PhoneSounds.RINGTONES, settings.getRingtone(player));
+                case "sound" -> sounds("Уведомления", "sound/", PhoneSounds.SOUNDS, settings.getSound(player));
+                default -> new PhonePage.SettingsPage(PhoneSounds.RINGTONES.get(settings.getRingtone(player)), PhoneSounds.SOUNDS.get(settings.getSound(player)));
+            };
             case CAMERA -> new PhonePage.CameraPage();
+            case CLOCK, CALCULATOR, STORE -> new PhonePage.LocalPage(app.getId());
+            case BROWSER -> browser ? new PhonePage.LocalPage(app.getId())
+                : new PhonePage.DocumentPage(app.getTitle(), HOME, null, java.util.List.of(PhonePage.Block.text("Браузер выключен на этом сервере")));
             default -> new PhonePage.SoonPage(app.getId(), app.getTitle());
         };
+    }
+
+    /** A tap on a sound chooses it and plays it. */
+    private static PhonePage sounds(String title, String action, Map<String, String> all, String chosen) {
+        java.util.List<PhonePage.Block> blocks = new java.util.ArrayList<>();
+        blocks.add(PhonePage.Block.text("Нажмите, чтобы выбрать и послушать"));
+        all.forEach((id, name) -> blocks.add(PhonePage.Block.card(name, "", id.equals(chosen) ? "выбрано" : null, action + id, id.equals(chosen) ? 0xFF1E88F5 : 0)));
+        return new PhonePage.DocumentPage(title, "app/settings", null, blocks);
     }
 
     private void send(Player player, String screen, boolean raise, PhonePage page) {
@@ -293,8 +322,13 @@ public class PhoneManager implements PhoneModLink.Taps {
 
     /** @param head who has written, null for a group */
     public void notifyMessage(Player player, UUID head, String from, String text) {
-        player.playSound(Sound.sound(Key.key("minecraft", "block.note_block.bell"), Sound.Source.PLAYER, 0.6f, 1.6f), Sound.Emitter.self());
+        sounds.play(player, settings.getSound(player), 0);
         mod.notify(player, head, NOTIFICATION_SECONDS, from, text);
+    }
+
+    /** The ringtone the player has chosen. @param second since the call began */
+    void ring(Player player, int second) {
+        sounds.play(player, settings.getRingtone(player), second);
     }
 
     // --- Taps ---
@@ -330,13 +364,24 @@ public class PhoneManager implements PhoneModLink.Taps {
             case "case" -> {
                 if (settings.setCase(player, argument)) lookChanged(player, session);
             }
+            case "ringtone" -> {
+                if (!settings.setRingtone(player, argument)) return;
+                show(player, session.screen);
+                sounds.play(player, argument, 0);
+            }
+            case "sound" -> {
+                if (!settings.setSound(player, argument)) return;
+                show(player, session.screen);
+                sounds.play(player, argument, 0);
+            }
             case "quiet" -> {
                 settings.toggleQuiet(player);
                 show(player, session.screen);
             }
             default -> {
-                if (!calls.click(player, path) && !music.click(player, path) && !reports.click(player, path, input) && !social.click(player, path, input)
-                    && (PhoneSocial.handles(path) || PhoneMusic.handles(path) || PhoneClips.NEW.equals(path) || PhoneReports.handles(path))) show(player, path);
+                if (!calls.click(player, path) && !music.click(player, path) && !reports.click(player, path, input) && !notes.click(player, path, input) && !games.click(player, path) && !social.click(player, path, input)
+                    && (PhoneSocial.handles(path) || PhoneMusic.handles(path) || PhoneClips.NEW.equals(path) || PhoneReports.handles(path)
+                        || PhoneNotes.handles(path) || PhoneGames.handles(path))) show(player, path);
             }
         }
     }
@@ -388,6 +433,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     private void tickSecond() {
         music.tickSecond();
         clips.tickSecond();
+        games.tickSecond();
         unlocked.keySet().removeIf(id -> {
             Player player = plugin.getServer().getPlayer(id);
             return player == null || !item.isHolding(player);

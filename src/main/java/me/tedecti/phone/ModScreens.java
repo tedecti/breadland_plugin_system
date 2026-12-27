@@ -4,6 +4,7 @@ import me.tedecti.phone.PhonePage.Button;
 import me.tedecti.phone.PhonePage.CameraPage;
 import me.tedecti.phone.PhonePage.Block;
 import me.tedecti.phone.PhonePage.ChatPage;
+import me.tedecti.phone.PhonePage.ChessPage;
 import me.tedecti.phone.PhonePage.ClipUploadPage;
 import me.tedecti.phone.PhonePage.DocumentPage;
 import me.tedecti.phone.PhonePage.GridPage;
@@ -11,15 +12,21 @@ import me.tedecti.phone.PhonePage.HomePage;
 import me.tedecti.phone.PhonePage.InputPage;
 import me.tedecti.phone.PhonePage.Line;
 import me.tedecti.phone.PhonePage.ListPage;
+import me.tedecti.phone.PhonePage.LocalPage;
 import me.tedecti.phone.PhonePage.LockPage;
 import me.tedecti.phone.PhonePage.MusicPage;
+import me.tedecti.phone.PhonePage.NotePage;
 import me.tedecti.phone.PhonePage.PhotoPage;
 import me.tedecti.phone.PhonePage.PostPage;
 import me.tedecti.phone.PhonePage.Row;
 import me.tedecti.phone.PhonePage.SettingsPage;
 import me.tedecti.phone.PhonePage.Song;
 import me.tedecti.phone.PhonePage.SoonPage;
+import me.tedecti.phone.PhonePage.Tab;
 import me.tedecti.phone.PhonePage.Thumbnail;
+import me.tedecti.phone.PhonePage.UnoCard;
+import me.tedecti.phone.PhonePage.UnoPage;
+import me.tedecti.phone.PhonePage.UnoPlayer;
 import me.tedecti.phone.PhonePage.UploadPage;
 
 import java.io.ByteArrayOutputStream;
@@ -69,8 +76,15 @@ final class ModScreens {
             text(out, view.wallpaper());
             out.writeShort(Math.min(view.unread(), 999));
             switch (page) {
-                case HomePage home -> out.writeByte(0);
-                case SettingsPage settings -> out.writeByte(1);
+                case HomePage home -> {
+                    out.writeByte(0);
+                    out.writeBoolean(home.browser());
+                }
+                case SettingsPage settings -> {
+                    out.writeByte(1);
+                    text(out, settings.ringtone());
+                    text(out, settings.sound());
+                }
                 case SoonPage soon -> {
                     out.writeByte(2);
                     text(out, soon.app());
@@ -90,6 +104,7 @@ final class ModScreens {
                     buttons(out, list.buttons());
                     text(out, list.previous());
                     text(out, list.next());
+                    tabs(out, list.tabs());
                 }
                 case ChatPage chat -> {
                     out.writeByte(5);
@@ -110,6 +125,14 @@ final class ModScreens {
                         out.writeLong(line.image());
                         text(out, line.action());
                         text(out, line.status());
+                        out.writeBoolean(line.share() != null);
+                        if (line.share() != null) {
+                            uuid(out, line.share().author());
+                            text(out, line.share().name());
+                            text(out, line.share().text());
+                            out.writeBoolean(line.share().video());
+                            text(out, line.share().action());
+                        }
                     }
                     text(out, chat.older());
                     out.writeBoolean(chat.header() != null);
@@ -119,6 +142,8 @@ final class ModScreens {
                         text(out, chat.header().call());
                         text(out, chat.header().video());
                     }
+                    text(out, chat.question());
+                    buttons(out, chat.buttons());
                 }
                 case GridPage grid -> {
                     out.writeByte(6);
@@ -153,6 +178,10 @@ final class ModScreens {
                     if (post.next() != null) entry(out, post.next());
                     text(out, post.up());
                     text(out, post.down());
+                    text(out, post.back());
+                    text(out, post.plus());
+                    text(out, post.contact());
+                    tabs(out, post.tabs());
                 }
                 case InputPage input -> {
                     out.writeByte(9);
@@ -203,6 +232,58 @@ final class ModScreens {
                         }
                     }
                 }
+                case LocalPage local -> {
+                    out.writeByte(15);
+                    text(out, local.app());
+                }
+                case NotePage note -> {
+                    out.writeByte(16);
+                    text(out, note.back());
+                    text(out, note.text());
+                    out.writeShort(note.maxLength());
+                    text(out, note.save());
+                    text(out, note.delete());
+                }
+                case ChessPage chess -> {
+                    out.writeByte(17);
+                    text(out, chess.title());
+                    text(out, chess.back());
+                    text(out, chess.board());
+                    text(out, chess.moves());
+                    text(out, chess.last());
+                    out.writeByte(chess.check());
+                    out.writeBoolean(chess.black());
+                    uuid(out, chess.opponent());
+                    text(out, chess.name());
+                    text(out, chess.note());
+                    text(out, chess.move());
+                    buttons(out, chess.buttons());
+                }
+                case UnoPage uno -> {
+                    out.writeByte(18);
+                    text(out, uno.back());
+                    text(out, uno.note());
+                    out.writeByte(uno.top());
+                    out.writeByte(uno.color());
+                    out.writeBoolean(uno.reverse());
+                    out.writeBoolean(uno.myTurn());
+                    out.writeByte(uno.others().size());
+                    for (UnoPlayer player : uno.others()) {
+                        uuid(out, player.id());
+                        text(out, player.name());
+                        out.writeByte(player.cards());
+                        out.writeBoolean(player.turn());
+                    }
+                    out.writeByte(uno.hand().size());
+                    for (UnoCard card : uno.hand()) {
+                        out.writeByte(card.code());
+                        out.writeBoolean(card.playable());
+                    }
+                    text(out, uno.draw());
+                    text(out, uno.pass());
+                    text(out, uno.call());
+                    buttons(out, uno.buttons());
+                }
                 case ClipUploadPage upload -> {
                     out.writeByte(13);
                     text(out, upload.refusal());
@@ -240,6 +321,17 @@ final class ModScreens {
             out.writeShort(Math.min(row.unread(), 999));
             online(out, row.online());
             text(out, row.action());
+            text(out, row.pin());
+            out.writeBoolean(row.pinned());
+        }
+    }
+
+    private static void tabs(DataOutputStream out, List<Tab> tabs) throws IOException {
+        out.writeByte(tabs.size());
+        for (Tab tab : tabs) {
+            text(out, tab.label());
+            text(out, tab.action());
+            out.writeBoolean(tab.chosen());
         }
     }
 

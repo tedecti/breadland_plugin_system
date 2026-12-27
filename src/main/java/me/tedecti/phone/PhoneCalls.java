@@ -267,7 +267,7 @@ class PhoneCalls implements PhoneModLink.Calls {
 
     private void ring(Call call, Player player) {
         String from = callerName(call, player);
-        player.playSound(Sound.sound(Key.key("minecraft", "block.note_block.chime"), Sound.Source.PLAYER, 0.8f, call.seconds % 2 == 0 ? 1.2f : 1.5f), Sound.Emitter.self());
+        phones.ring(player, call.seconds);
         // Rings every second, so the card stays until the answer
         if (!INCOMING.equals(phones.getScreen(player))) {
             mod().notify(player, call.chat != 0 ? null : other(call, player), 2, from, (call.withVideo ? "Видеозвонок" : "Звонит вам") + " · откройте телефон");

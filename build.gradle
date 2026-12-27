@@ -46,6 +46,18 @@ dependencies {
     compileOnly(mp3Library) { transitive = false }
     bundled(mp3Library)
     compileOnly(supportedApis['Paper'])
+
+    testImplementation platform('org.junit:junit-bom:6.0.1')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testCompileOnly(supportedApis['Paper'])
+    testRuntimeOnly(supportedApis['Paper'])
+    // The server brings its own
+    testRuntimeOnly 'org.xerial:sqlite-jdbc:3.50.3.0'
+}
+
+test {
+    useJUnitPlatform()
 }
 
 tasks {

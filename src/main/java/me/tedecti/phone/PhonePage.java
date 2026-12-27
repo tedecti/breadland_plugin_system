@@ -15,12 +15,62 @@ public sealed interface PhonePage {
      * @param head   whose head to show; null for a group
      * @param unread shown as a red badge if above zero
      * @param online null if it does not matter here
+     * @param pin    what the pin at the side does, null for no pin
+     * @param pinned whether the row is held at the top
      */
-    record Row(UUID head, String title, String subtitle, String side, int unread, Boolean online, String action) {}
+    record Row(UUID head, String title, String subtitle, String side, int unread, Boolean online, String action, String pin, boolean pinned) {
+        Row(UUID head, String title, String subtitle, String side, int unread, Boolean online, String action) {
+            this(head, title, subtitle, side, unread, online, action, null, false);
+        }
+    }
 
-    record HomePage() implements PhonePage {}
+    /** One of a few parts of an app, named in a strip under the title. */
+    record Tab(String label, String action, boolean chosen) {}
 
-    record SettingsPage() implements PhonePage {}
+    /** @param browser whether this server allows the browser */
+    record HomePage(boolean browser) implements PhonePage {}
+
+    /** @param ringtone and sound the names of what is chosen */
+    record SettingsPage(String ringtone, String sound) implements PhonePage {}
+
+    /** An app that lives in the mod and needs nothing from the server: the clock, the calculator, games for one. */
+    record LocalPage(String app) implements PhonePage {}
+
+    /** A note being written. The mod sends the text by itself while it is typed, without waiting for an answer. */
+    record NotePage(String back, String text, int maxLength, String save, String delete) implements PhonePage {}
+
+    /**
+     * A game of chess.
+     *
+     * @param board    64 letters from a8 to h1: PNBRQK are white, the small ones are black, a dot is an empty square
+     * @param moves    what the player may do now, like "e2e4 e7e8q", empty when it is not their turn
+     * @param last     the last move, empty at the beginning
+     * @param check    the square of the king in check, -1 for none
+     * @param black    the player is black, and the board is turned
+     * @param opponent null for the bot
+     * @param move     what to do with a move, which is added to the end
+     */
+    record ChessPage(String title, String back, String board, String moves, String last, int check, boolean black, UUID opponent, String name,
+                     String note, String move, List<Button> buttons) implements PhonePage {}
+
+    /** @param id null for a bot. @param cards how many are left */
+    record UnoPlayer(UUID id, String name, int cards, boolean turn) {}
+
+    /** @param code see Uno. @param playable whether it can be put down now */
+    record UnoCard(int code, boolean playable) {}
+
+    /**
+     * A table of Uno. A tap on a card sends "unoplay/code/color".
+     *
+     * @param top     the card on the table
+     * @param color   that must be followed, 0-3
+     * @param others  the other players in the order of the table
+     * @param reverse the order goes the other way
+     * @param draw    what the deck does, null if nothing. @param pass the same for the button after a card is drawn
+     * @param call    the button "Uno!", null if there is no need for it
+     */
+    record UnoPage(String back, String note, int top, int color, boolean reverse, boolean myTurn, List<UnoPlayer> others, List<UnoCard> hand,
+                   String draw, String pass, String call, List<Button> buttons) implements PhonePage {}
 
     /** An app that is not ready yet. */
     record SoonPage(String app, String title) implements PhonePage {}
@@ -32,16 +82,30 @@ public sealed interface PhonePage {
     record LockPage(List<Row> notifications) implements PhonePage {}
 
     /** @param plus where the "+" in the corner leads */
-    record ListPage(String title, String back, String plus, List<Row> rows, String note, List<Button> buttons, String previous, String next)
-        implements PhonePage {}
+    record ListPage(String title, String back, String plus, List<Row> rows, String note, List<Button> buttons, String previous, String next, List<Tab> tabs)
+        implements PhonePage {
+        ListPage(String title, String back, String plus, List<Row> rows, String note, List<Button> buttons, String previous, String next) {
+            this(title, back, plus, rows, note, buttons, previous, next, List.of());
+        }
+    }
+
+    /**
+     * A post or a video sent to a chat.
+     *
+     * @param author null if it is not there any more
+     * @param text   the beginning of its text
+     * @param action opens it, null if it is not there any more
+     */
+    record Share(UUID author, String name, String text, boolean video, String action) {}
 
     /**
      * @param sender null for what the phone itself says, like "Bob has joined"
      * @param time   shown above the message; null if it came soon after the previous one
      * @param status shown below our own message: whether it has been read; null for nothing
      * @param action what a tap on the message does
+     * @param share  a post in the message, null if there is none
      */
-    record Line(UUID sender, String name, String text, String time, long image, String action, String status) {}
+    record Line(UUID sender, String name, String text, String time, long image, String action, String status, Share share) {}
 
     /**
      * Who a chat is with, for its header.
@@ -64,9 +128,10 @@ public sealed interface PhonePage {
      * @param lines     from old to new
      * @param older     leads to the same chat with more messages, null if these are all
      * @param header    null if this is not a chat: then there is only the title
+     * @param question  shown with the buttons in place of the text field, for a chat that has not been accepted yet; null for nothing
      */
     record ChatPage(String title, String back, String details, String send, String hint, int maxLength, String attach, boolean names,
-                    List<Line> lines, String older, Header header) implements PhonePage {}
+                    List<Line> lines, String older, Header header, String question, List<Button> buttons) implements PhonePage {}
 
     record Thumbnail(long image, String action) {}
 
@@ -88,8 +153,12 @@ public sealed interface PhonePage {
      * @param next     the post below, null at its end
      * @param up       where a swipe down leads: the post above, or the feed made anew; null for nowhere
      * @param down     where a swipe up leads, null for nowhere
+     * @param back     where the arrow in the corner leads
+     * @param plus     where the "+" in the corner leads
+     * @param contact  writes to the author of an offer, null for no button
+     * @param tabs     the parts of the blog, none for videos
      */
-    record PostPage(Entry post, Entry previous, Entry next, String up, String down) implements PhonePage {}
+    record PostPage(Entry post, Entry previous, Entry next, String up, String down, String back, String plus, String contact, List<Tab> tabs) implements PhonePage {}
 
     /** @param play what a tap does. @param delete where the bin leads */
     record Song(long id, String title, int seconds, String play, String delete) {}
@@ -124,7 +193,7 @@ public sealed interface PhonePage {
      * @param color       of the mark, 0 for the usual one
      */
     record Block(int kind, String label, String text, String hint, String action, String extra, String extraAction, int color, List<Thumbnail> photos) {
-        static final int TEXT = 0, HEADING = 1, NOTICE = 2, FIELD = 3, CARD = 4, BUTTON = 5, DANGER = 6, PHOTOS = 7;
+        static final int TEXT = 0, HEADING = 1, NOTICE = 2, FIELD = 3, CARD = 4, BUTTON = 5, DANGER = 6, PHOTOS = 7, APP = 8;
 
         static Block text(String text) {
             return new Block(TEXT, null, text, null, null, null, null, 0, List.of());
@@ -149,6 +218,11 @@ public sealed interface PhonePage {
 
         static Block card(String title, String text, String mark, String action, int color) {
             return new Block(CARD, title, text, null, action, mark, null, color, List.of());
+        }
+
+        /** A card with a picture at the left. @param icon the name of the picture in the mod */
+        static Block app(String icon, String title, String text, String mark, String action, int color) {
+            return new Block(APP, title, text, icon, action, mark, null, color, List.of());
         }
 
         static Block button(String label, String action) {

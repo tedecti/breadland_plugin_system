@@ -119,8 +119,8 @@ class PhoneReports {
             return;
         }
         UUID self = player.getUniqueId();
-        // Null for a player: then only their own complaints are shown
-        String admin = isAdmin(player) ? player.getName() : null;
+        // A player sees only their own complaints
+        boolean admin = isAdmin(player);
         Form draft = drafts.getOrDefault(self, Form.EMPTY);
         String[] path = screen.split("/");
         record Loaded(PhonePage page, Map<Long, byte[]> images) {}
@@ -142,15 +142,15 @@ class PhoneReports {
         });
     }
 
-    private PhonePage page(PhoneStore db, UUID self, String admin, String[] path, Form draft, Notice notice) throws SQLException {
+    private PhonePage page(PhoneStore db, UUID self, boolean admin, String[] path, Form draft, Notice notice) throws SQLException {
         String second = path.length > 1 ? path[1] : "";
         int number = PhoneSocial.number(path, 2);
         return switch (path[0]) {
             case "app" -> main(db, self, admin, number, notice);
             case "reportedit" -> edit(Field.of(second), draft, notice);
             case "reportreply" -> {
-                Report report = admin == null ? null : db.reports().get(PhoneSocial.number(path, 1), self, admin);
-                yield report == null || report.author().equals(self) ? null : new InputPage("Ответ", notice.text(), "Ответ игроку", MAX_REPLY, report.reply(), "Сохранить",
+                Report report = !admin ? null : db.reports().get(PhoneSocial.number(path, 1), self, admin);
+                yield report == null ? null : new InputPage("Ответ", notice.text(), "Ответ игроку", MAX_REPLY, report.reply(), "Сохранить",
                     "reportanswer/" + report.id(), "report/view/" + report.id());
             }
             default -> switch (second) {
@@ -167,19 +167,19 @@ class PhoneReports {
                     yield report == null || which >= report.form().images().size() ? null : new PhonePage.PhotoPage("Доказательство " + (which + 1), "report/view/" + number,
                         report.form().images().get(which), "", List.of(), which > 0 ? here + (which - 1) : null, which + 1 < report.form().images().size() ? here + (which + 1) : null);
                 }
-                case "queue" -> admin == null ? null : queue(db, admin, Status.of(path.length > 2 ? path[2] : ""), PhoneSocial.number(path, 3));
+                case "queue" -> !admin ? null : queue(db, Status.of(path.length > 2 ? path[2] : ""), PhoneSocial.number(path, 3));
                 default -> null;
             };
         };
     }
 
-    private PhonePage main(PhoneStore db, UUID self, String admin, int page, Notice notice) throws SQLException {
+    private PhonePage main(PhoneStore db, UUID self, boolean admin, int page, Notice notice) throws SQLException {
         List<Block> blocks = new ArrayList<>();
         if (!notice.text().isEmpty()) blocks.add(Block.notice(notice.text()));
         if (page == 0) {
             blocks.add(Block.button("Подать жалобу", NEW));
-            if (admin != null) {
-                int waiting = db.reports().count(Status.PENDING, admin);
+            if (admin) {
+                int waiting = db.reports().count(Status.PENDING);
                 blocks.add(Block.button("Рассмотреть" + (waiting > 0 ? " (" + waiting + ")" : ""), "report/queue/PENDING"));
             }
             blocks.add(Block.card("Правила раздела", "Прочитайте перед подачей", null, "report/rules", 0));
@@ -257,15 +257,15 @@ class PhoneReports {
         return new DocumentPage("Правила", APP, null, blocks);
     }
 
-    private PhonePage view(PhoneStore db, UUID self, String admin, int id, Notice notice) throws SQLException {
+    private PhonePage view(PhoneStore db, UUID self, boolean admin, int id, Notice notice) throws SQLException {
         Report report = db.reports().get(id, self, admin);
         if (report == null) return null;
         Form form = report.form();
-        boolean own = report.author().equals(self), decides = admin != null && !own;
+        boolean own = report.author().equals(self);
         List<Block> blocks = new ArrayList<>();
         if (!notice.text().isEmpty()) blocks.add(Block.notice(notice.text()));
         blocks.add(Block.card(form.category(), phones.getTime().longTime(report.at()), report.status().title, null, report.status().color));
-        if (decides) blocks.add(Block.field("Отправил", report.authorName() == null ? "?" : report.authorName(), "", "contact/" + report.author(), "Написать", "direct/" + report.author()));
+        if (admin && !own) blocks.add(Block.field("Отправил", report.authorName() == null ? "?" : report.authorName(), "", "contact/" + report.author(), "Написать", "direct/" + report.author()));
         blocks.add(Block.value("Нарушитель", form.target().isEmpty() ? "Не указан" : form.target()));
         blocks.add(Block.value("Что произошло", form.text()));
         blocks.add(Block.value("Дата и время", form.happened()));
@@ -276,7 +276,7 @@ class PhoneReports {
             for (int i = 0; i < form.images().size(); i++) photos.add(new Thumbnail(form.images().get(i), "report/shot/" + id + "/" + i));
             blocks.add(Block.photos("Фото", photos));
         }
-        if (decides) {
+        if (admin) {
             blocks.add(Block.field("Ответ игроку", report.reply(), "Необязательно", "reportreply/" + id, null, null));
             blocks.add(Block.heading("Статус"));
             for (Status status : Status.values()) {
@@ -285,15 +285,15 @@ class PhoneReports {
         } else if (!report.reply().isEmpty()) {
             blocks.add(Block.value("Ответ администрации", report.reply()));
         }
-        if (decides && report.handler() != null) blocks.add(Block.text("Последним менял: " + report.handler()));
-        return new DocumentPage("Жалоба №" + id, decides ? "report/queue/" + report.status().name() : APP, null, blocks);
+        if (admin && report.handler() != null) blocks.add(Block.text("Последним менял: " + report.handler()));
+        return new DocumentPage("Жалоба №" + id, admin && !own ? "report/queue/" + report.status().name() : APP, null, blocks);
     }
 
-    private PhonePage queue(PhoneStore db, String admin, Status status, int page) throws SQLException {
+    private PhonePage queue(PhoneStore db, Status status, int page) throws SQLException {
         if (status == null) status = Status.PENDING;
         List<Block> blocks = new ArrayList<>();
-        List<Report> found = db.reports().with(status, admin, ON_PAGE + 1, page * ON_PAGE);
-        blocks.add(Block.heading(status.title + ": " + db.reports().count(status, admin)));
+        List<Report> found = db.reports().with(status, ON_PAGE + 1, page * ON_PAGE);
+        blocks.add(Block.heading(status.title + ": " + db.reports().count(status)));
         if (found.isEmpty()) blocks.add(Block.text(status == Status.PENDING ? "Новых жалоб нет" : "Пока пусто"));
         for (Report report : found.subList(0, Math.min(ON_PAGE, found.size()))) {
             blocks.add(Block.card("№" + report.id() + " · " + report.form().category(), "от " + report.authorName() + " · " + subtitle(report), null, "report/view/" + report.id(), 0));
@@ -302,7 +302,7 @@ class PhoneReports {
         if (found.size() > ON_PAGE) blocks.add(Block.button("Дальше", "report/queue/" + status.name() + "/" + (page + 1)));
         blocks.add(Block.heading("Другие"));
         for (Status other : Status.values()) {
-            if (other != status) blocks.add(Block.card(other.title, "", String.valueOf(db.reports().count(other, admin)), "report/queue/" + other.name(), other.color));
+            if (other != status) blocks.add(Block.card(other.title, "", String.valueOf(db.reports().count(other)), "report/queue/" + other.name(), other.color));
         }
         return new DocumentPage("Рассмотрение", APP, null, blocks);
     }
@@ -403,7 +403,7 @@ class PhoneReports {
             }
             if (phones.isOpen(player)) phones.show(player, APP, Notice.of("Жалоба №" + id + " отправлена"));
             for (Player admin : plugin.getServer().getOnlinePlayers()) {
-                if (admin.equals(player) || !isAdmin(admin) || admin.getName().equalsIgnoreCase(draft.target())) continue;
+                if (admin.equals(player) || !isAdmin(admin)) continue;
                 if (phones.canNotify(admin)) phones.notifyMessage(admin, self, "Новая жалоба №" + id, draft.category() + " · от " + name);
                 refresh(admin);
             }
@@ -414,11 +414,9 @@ class PhoneReports {
     private void decide(Player player, int id, Status status, String reply) {
         if (!isAdmin(player) || status == null && reply == null) return;
         UUID self = player.getUniqueId();
-        String name = player.getName();
         social.query(db -> {
-            Report before = db.reports().get(id, self, name);
-            // Nobody decides their own complaint
-            if (before == null || before.author().equals(self)) return null;
+            Report before = db.reports().get(id, self, true);
+            if (before == null) return null;
             if (status != null) db.reports().setStatus(id, status, self);
             if (reply != null) db.reports().setReply(id, reply, self);
             return before;
@@ -429,7 +427,7 @@ class PhoneReports {
             }
             if (phones.isOpen(player)) phones.show(player, "report/view/" + id, Notice.of(status != null ? "Статус изменён" : "Ответ сохранён"));
             Player author = plugin.getServer().getPlayer(before.author());
-            if (author == null || status == before.status() || reply != null && (reply.isEmpty() || reply.equals(before.reply()))) return;
+            if (author == null || author.equals(player) || status == before.status() || reply != null && (reply.isEmpty() || reply.equals(before.reply()))) return;
             if (phones.canNotify(author)) phones.notifyMessage(author, self, "Жалоба №" + id, status != null ? status.title : "Ответ: " + reply);
             refresh(author);
         });

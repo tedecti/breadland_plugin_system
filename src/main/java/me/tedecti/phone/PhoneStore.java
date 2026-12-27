@@ -34,20 +34,29 @@ public class PhoneStore {
     /** @param other the second player of a direct chat, null in a group; title is their name then */
     public record Chat(long id, boolean group, String title, UUID owner, UUID other) {}
 
-    public record Summary(Chat chat, String lastSender, String lastText, long lastAt, int unread) {}
+    public record Summary(Chat chat, String lastSender, String lastText, long lastAt, int unread, boolean pinned) {}
 
     /**
      * @param sender null for notes like "Steve вышел"
      * @param image  id of a photo in PhoneMediaStore, 0 if there is none
+     * @param post   a post or a video sent here, null if there is none
      */
-    public record Message(long id, UUID sender, String senderName, String text, long at, long image) {}
+    public record Message(long id, UUID sender, String senderName, String text, long at, long image, SharedPost post) {}
 
-    public enum Status { OK, NOT_FOUND, ALREADY, FULL, BLOCKED, BLOCKED_BY_YOU }
+    /** @param author null if the post is deleted or the reader may not see it */
+    public record SharedPost(long id, UUID author, String authorName, String text, boolean video) {}
 
-    /** @param unread how many unread messages each recipient has now; those who have blocked the sender are left out */
-    public record Sent(Status status, Chat chat, Map<UUID, Integer> unread) {
+    /** WAIT: the chat is only a request yet, and there are enough messages in it. TEXT_ONLY: no pictures in a request. */
+    public enum Status { OK, NOT_FOUND, ALREADY, FULL, BLOCKED, BLOCKED_BY_YOU, WAIT, TEXT_ONLY }
+
+    /**
+     * @param unread   how many unread messages each recipient has now; those who have blocked the sender are left out
+     * @param requests those of them who have not accepted this chat yet
+     * @param first    this is the first message of the request
+     */
+    public record Sent(Status status, Chat chat, Map<UUID, Integer> unread, Set<UUID> requests, boolean first) {
         static Sent failed(Status status) {
-            return new Sent(status, null, Map.of());
+            return new Sent(status, null, Map.of(), Set.of(), false);
         }
     }
 
@@ -135,6 +144,22 @@ public class PhoneStore {
             "CREATE TABLE report_images (report INTEGER NOT NULL REFERENCES reports (id) ON DELETE CASCADE, image INTEGER NOT NULL, PRIMARY KEY (report, image))",
             "CREATE INDEX report_images_image ON report_images (image)",
         },
+        {
+            // A chat with a stranger is a request until it is accepted. Everything from before is accepted
+            "ALTER TABLE members ADD COLUMN accepted INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE members ADD COLUMN pinned_at INTEGER NOT NULL DEFAULT 0",
+            // A post or a video sent to a chat. It may be deleted later, the message stays
+            "ALTER TABLE messages ADD COLUMN post INTEGER",
+            // Of the blog, see PhoneFeed: 0 posts, 1 trade, 2 work
+            "ALTER TABLE posts ADD COLUMN category INTEGER NOT NULL DEFAULT 0",
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, text TEXT NOT NULL, updated_at INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)",
+            "CREATE INDEX notes_owner ON notes (owner)",
+            // Moves are kept, the position is made of them. One of the players is null in a game with the bot
+            "CREATE TABLE chess (id INTEGER PRIMARY KEY AUTOINCREMENT, white TEXT, black TEXT, level INTEGER NOT NULL, inviter TEXT NOT NULL, moves TEXT NOT NULL,"
+                + " state TEXT NOT NULL, offer TEXT, updated_at INTEGER NOT NULL)",
+            "CREATE INDEX chess_white ON chess (white)",
+            "CREATE INDEX chess_black ON chess (black)",
+        },
     };
 
     private static final int KEPT_CALLS = 100;
@@ -147,6 +172,8 @@ public class PhoneStore {
     private final PhoneMusicStore music;
     private final PhoneClipStore clips;
     private final PhoneReportStore reports = new PhoneReportStore(this);
+    private final PhoneNoteStore notes = new PhoneNoteStore(this);
+    private final PhoneChessStore chess = new PhoneChessStore(this);
     private Connection connection;
 
     public PhoneStore(File file, Logger logger) {
@@ -198,6 +225,14 @@ public class PhoneStore {
 
     PhoneReportStore reports() {
         return reports;
+    }
+
+    PhoneNoteStore notes() {
+        return notes;
+    }
+
+    PhoneChessStore chess() {
+        return chess;
     }
 
     public boolean isOpen() {
@@ -280,7 +315,10 @@ public class PhoneStore {
 
     public Status addContact(UUID owner, UUID other) throws SQLException {
         if (owner.equals(other) || getPlayer(other) == null) return Status.NOT_FOUND;
-        return update("INSERT OR IGNORE INTO contacts VALUES (?, ?)", owner, other) == 0 ? Status.ALREADY : Status.OK;
+        if (update("INSERT OR IGNORE INTO contacts VALUES (?, ?)", owner, other) == 0) return Status.ALREADY;
+        // What this person has written already is not a request any more
+        update("UPDATE members SET accepted = 1 WHERE player = ? AND chat = (SELECT id FROM chats WHERE direct_key = ?)", owner, directKey(owner, other));
+        return Status.OK;
     }
 
     public void removeContact(UUID owner, UUID other) throws SQLException {
@@ -301,13 +339,48 @@ public class PhoneStore {
     /** The chat of two players, created on first use. */
     public Chat openDirectChat(UUID player, UUID other) throws SQLException {
         if (player.equals(other) || getPlayer(other) == null) return null;
-        String key = player.compareTo(other) < 0 ? player + ":" + other : other + ":" + player;
+        String key = directKey(player, other);
         if (update("INSERT OR IGNORE INTO chats (direct_key) VALUES (?)", key) > 0) {
             long id = lastId();
-            addMember(id, player, 0);
-            addMember(id, other, 0);
+            addMember(id, player, 0, true);
+            addMember(id, other, 0, false);
         }
         return getChat(player, first(row -> row.getLong(1), "SELECT id FROM chats WHERE direct_key = ?", key));
+    }
+
+    private static String directKey(UUID player, UUID other) {
+        return player.compareTo(other) < 0 ? player + ":" + other : other + ":" + player;
+    }
+
+    // --- Requests and pins ---
+
+    public boolean isAccepted(UUID player, long chat) throws SQLException {
+        return exists("SELECT 1 FROM members WHERE chat = ? AND player = ? AND accepted = 1", chat, player);
+    }
+
+    public void accept(UUID player, long chat) throws SQLException {
+        update("UPDATE members SET accepted = 1 WHERE chat = ? AND player = ?", chat, player);
+    }
+
+    /** The request goes away. The sender is not told, and what they have written still counts for the limit. */
+    public void decline(UUID player, long chatId) throws SQLException {
+        Chat chat = getChat(player, chatId);
+        if (chat == null || isAccepted(player, chatId)) return;
+        if (chat.group()) removeFromGroup(player, chatId, player);
+        else update("UPDATE members SET since_id = (SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat = ?), read_id = (SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat = ?)"
+            + " WHERE chat = ? AND player = ?", chatId, chatId, chatId, player);
+    }
+
+    public int countRequests(UUID player) throws SQLException {
+        return first(row -> row.getInt(1), "SELECT COUNT(*) FROM members me WHERE me.player = ? AND me.accepted = 0"
+            + " AND EXISTS (SELECT 1 FROM messages m WHERE m.chat = me.chat AND m.id > me.since_id)", player);
+    }
+
+    /** Puts the chat on top of the list or lets it go. @return FULL if there are too many on top */
+    public Status togglePin(UUID player, long chat, int max) throws SQLException {
+        if (update("UPDATE members SET pinned_at = 0 WHERE chat = ? AND player = ? AND pinned_at > 0", chat, player) > 0) return Status.OK;
+        if (first(row -> row.getInt(1), "SELECT COUNT(*) FROM members WHERE player = ? AND pinned_at > 0", player) >= max) return Status.FULL;
+        return update("UPDATE members SET pinned_at = ? WHERE chat = ? AND player = ? AND accepted = 1", System.currentTimeMillis(), chat, player) > 0 ? Status.OK : Status.NOT_FOUND;
     }
 
     /** @return null if there is no such chat or the player is not in it */
@@ -326,22 +399,34 @@ public class PhoneStore {
             uuid(row.getString("chat_owner")), uuid(row.getString("other")));
     }
 
-    /** Chats with messages, the latest first. */
-    public List<Summary> getChats(UUID player, boolean onlyUnread, int limit, int offset) throws SQLException {
+    /** Chats with messages, the latest first. @param byPin those held at the top go first */
+    public List<Summary> getChats(UUID player, boolean onlyUnread, boolean byPin, int limit, int offset) throws SQLException {
+        return chats(player, true, onlyUnread, byPin, limit, offset);
+    }
+
+    /** Chats of strangers that have not been accepted. */
+    public List<Summary> getRequests(UUID player, int limit, int offset) throws SQLException {
+        return chats(player, false, false, false, limit, offset);
+    }
+
+    private List<Summary> chats(UUID player, boolean accepted, boolean onlyUnread, boolean byPin, int limit, int offset) throws SQLException {
         String unread = "(SELECT COUNT(*) FROM messages m WHERE m.chat = c.id AND " + IS_UNREAD + ")";
-        return list(row -> new Summary(chat(row), row.getString("sender_name"), row.getString("text"), row.getLong("sent_at"), row.getInt("unread")),
-            "SELECT " + CHAT_COLUMNS + ", s.name AS sender_name, CASE WHEN l.image IS NOT NULL AND l.text = '' THEN 'Фото' ELSE l.text END AS text, l.sent_at, " + unread + " AS unread" + CHAT_JOINS
+        return list(row -> new Summary(chat(row), row.getString("sender_name"), row.getString("text"), row.getLong("sent_at"), row.getInt("unread"), row.getLong("pinned_at") > 0),
+            "SELECT " + CHAT_COLUMNS + ", s.name AS sender_name, CASE WHEN l.post IS NOT NULL AND l.text = '' THEN CASE WHEN EXISTS (SELECT 1 FROM posts s2 WHERE s2.id = l.post AND s2.clip IS NOT NULL) THEN 'TikTok' ELSE 'Запись из блога' END WHEN l.image IS NOT NULL AND l.text = '' THEN 'Фото' ELSE l.text END AS text, l.sent_at, me.pinned_at, " + unread + " AS unread" + CHAT_JOINS
                 + " JOIN messages l ON l.id = (SELECT MAX(id) FROM messages WHERE chat = c.id AND id > me.since_id)"
                 + " LEFT JOIN players s ON s.id = l.sender"
-                + " WHERE me.player = ?" + (onlyUnread ? " AND " + unread + " > 0" : "")
-                + " ORDER BY l.id DESC LIMIT ? OFFSET ?", player, limit, offset);
+                + " WHERE me.player = ? AND me.accepted = " + (accepted ? 1 : 0) + (onlyUnread ? " AND " + unread + " > 0" : "")
+                + " ORDER BY " + (byPin ? "me.pinned_at > 0 DESC, " : "") + "l.id DESC LIMIT ? OFFSET ?", player, limit, offset);
     }
 
     /** The last messages the player can see, from old to new. */
     public List<Message> getMessages(UUID player, long chat, int limit) throws SQLException {
-        return list(row -> new Message(row.getLong("id"), uuid(row.getString("sender")), row.getString("name"), row.getString("text"), row.getLong("sent_at"), row.getLong("image")),
-            "SELECT m.id, m.sender, p.name, m.text, m.sent_at, m.image FROM messages m JOIN members me ON me.chat = m.chat AND me.player = ?"
-                + " LEFT JOIN players p ON p.id = m.sender WHERE m.chat = ? AND m.id > me.since_id ORDER BY m.id DESC LIMIT ?",
+        return list(row -> new Message(row.getLong("id"), uuid(row.getString("sender")), row.getString("name"), row.getString("text"), row.getLong("sent_at"), row.getLong("image"),
+                row.getLong("post") == 0 ? null : new SharedPost(row.getLong("post"), uuid(row.getString("author")), row.getString("author_name"), row.getString("post_text"), row.getLong("clip") != 0)),
+            "SELECT m.id, m.sender, p.name, m.text, m.sent_at, m.image, m.post, s.author, a.name AS author_name, s.text AS post_text, s.clip"
+                + " FROM messages m JOIN members me ON me.chat = m.chat AND me.player = ? LEFT JOIN posts s ON s.id = m.post"
+                + " AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.owner = me.player AND b.blocked = s.author OR b.owner = s.author AND b.blocked = me.player)"
+                + " LEFT JOIN players a ON a.id = s.author LEFT JOIN players p ON p.id = m.sender WHERE m.chat = ? AND m.id > me.since_id ORDER BY m.id DESC LIMIT ?",
             player, chat, limit).reversed();
     }
 
@@ -373,26 +458,46 @@ public class PhoneStore {
     }
 
     public int countUnread(UUID player) throws SQLException {
-        return first(row -> row.getInt(1), "SELECT COUNT(*) FROM members me JOIN messages m ON m.chat = me.chat WHERE me.player = ? AND " + IS_UNREAD, player);
+        return first(row -> row.getInt(1), "SELECT COUNT(*) FROM members me JOIN messages m ON m.chat = me.chat WHERE me.player = ? AND me.accepted = 1 AND " + IS_UNREAD, player);
     }
 
-    /** @param image a photo to send, 0 if there is none */
-    public Sent send(UUID sender, long chatId, String text, long image) throws SQLException {
+    /**
+     * @param image        a photo to send, 0 if there is none
+     * @param post         a post to send, 0 if there is none
+     * @param requestLimit how many messages may be written to someone who has not accepted the chat
+     */
+    public Sent send(UUID sender, long chatId, String text, long image, long post, int requestLimit) throws SQLException {
         Chat chat = getChat(sender, chatId);
         if (chat == null) return Sent.failed(Status.NOT_FOUND);
         if (!chat.group()) {
             if (isBlocked(sender, chat.other())) return Sent.failed(Status.BLOCKED_BY_YOU);
             if (isBlocked(chat.other(), sender)) return Sent.failed(Status.BLOCKED);
         }
+        int before = 0;
+        boolean asks = false;
+        if (!chat.group() && !isAccepted(chat.other(), chatId)) {
+            if (isContact(chat.other(), sender)) accept(chat.other(), chatId);
+            else {
+                asks = true;
+                before = first(row -> row.getInt(1), "SELECT COUNT(*) FROM messages WHERE chat = ? AND sender = ?", chatId, sender);
+                if (image != 0) return Sent.failed(Status.TEXT_ONLY);
+                if (before >= requestLimit) return Sent.failed(Status.WAIT);
+            }
+        }
 
-        update("INSERT INTO messages (chat, sender, text, sent_at, image) VALUES (?, ?, ?, ?, ?)", chatId, sender, text, System.currentTimeMillis(), image == 0 ? null : image);
+        update("INSERT INTO messages (chat, sender, text, sent_at, image, post) VALUES (?, ?, ?, ?, ?, ?)", chatId, sender, text, System.currentTimeMillis(),
+            image == 0 ? null : image, post == 0 ? null : post);
+        // Whoever answers agrees to talk
+        accept(sender, chatId);
         markRead(sender, chatId);
 
         Map<UUID, Integer> unread = new LinkedHashMap<>();
         for (Person member : getMembers(chatId)) {
             if (!member.id().equals(sender) && !isBlocked(member.id(), sender)) unread.put(member.id(), countUnread(member.id()));
         }
-        return new Sent(Status.OK, chat, unread);
+        Set<UUID> requests = asks ? Set.of(chat.other())
+            : new HashSet<>(list(row -> uuid(row.getString(1)), "SELECT player FROM members WHERE chat = ? AND accepted = 0", chatId));
+        return new Sent(Status.OK, chat, unread, requests, asks && before == 0);
     }
 
     // --- Calls ---
@@ -420,7 +525,7 @@ public class PhoneStore {
     public Chat createGroup(UUID owner, String title) throws SQLException {
         update("INSERT INTO chats (title, owner) VALUES (?, ?)", title, owner);
         long id = lastId();
-        addMember(id, owner, 0);
+        addMember(id, owner, 0, true);
         note(id, "Группа создана");
         return getChat(owner, id);
     }
@@ -438,7 +543,7 @@ public class PhoneStore {
         if (members.contains(person)) return Status.ALREADY;
         if (members.size() >= maxMembers) return Status.FULL;
 
-        addMember(chatId, target, first(row -> row.getLong(1), "SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat = ?", chatId));
+        addMember(chatId, target, first(row -> row.getLong(1), "SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat = ?", chatId), isContact(target, actor));
         note(chatId, "В группе: " + person.name());
         return Status.OK;
     }
@@ -466,8 +571,9 @@ public class PhoneStore {
         return Status.OK;
     }
 
-    private void addMember(long chat, UUID player, long sinceId) throws SQLException {
-        update("INSERT INTO members (chat, player, since_id, read_id, seen_id) VALUES (?, ?, ?, ?, ?)", chat, player, sinceId, sinceId, sinceId);
+    /** @param accepted false if a stranger has done it: then the chat waits among the requests */
+    private void addMember(long chat, UUID player, long sinceId, boolean accepted) throws SQLException {
+        update("INSERT INTO members (chat, player, since_id, read_id, seen_id, accepted) VALUES (?, ?, ?, ?, ?, ?)", chat, player, sinceId, sinceId, sinceId, accepted ? 1 : 0);
     }
 
     private void note(long chat, String text) throws SQLException {

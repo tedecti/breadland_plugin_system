@@ -42,8 +42,6 @@ class PhoneReportStore {
 
     private static final String SELECT = "SELECT r.*, a.name AS author_name, h.name AS handler_name FROM reports r"
         + " LEFT JOIN players a ON a.id = r.author LEFT JOIN players h ON h.id = r.handler";
-    /** An administrator must not see or decide what is said about them. */
-    private static final String NOT_ABOUT = " AND r.target <> ? COLLATE NOCASE";
 
     private final PhoneStore store;
 
@@ -73,19 +71,18 @@ class PhoneReportStore {
     }
 
     /** For an administrator. Those that wait are shown from the oldest, the others from the latest. */
-    List<Report> with(Status status, String admin, int limit, int offset) throws SQLException {
-        return store.list(report, SELECT + " WHERE r.status = ?" + NOT_ABOUT + " ORDER BY r.id " + (status == Status.PENDING ? "ASC" : "DESC") + " LIMIT ? OFFSET ?",
-            status.name(), admin, limit, offset);
+    List<Report> with(Status status, int limit, int offset) throws SQLException {
+        return store.list(report, SELECT + " WHERE r.status = ? ORDER BY r.id " + (status == Status.PENDING ? "ASC" : "DESC") + " LIMIT ? OFFSET ?",
+            status.name(), limit, offset);
     }
 
-    int count(Status status, String admin) throws SQLException {
-        return store.first(row -> row.getInt(1), "SELECT COUNT(*) FROM reports r WHERE r.status = ?" + NOT_ABOUT, status.name(), admin);
+    int count(Status status) throws SQLException {
+        return store.first(row -> row.getInt(1), "SELECT COUNT(*) FROM reports r WHERE r.status = ?", status.name());
     }
 
-    /** With the photos. @param admin the name of an administrator, null for a player. @return null if they may not see it */
-    Report get(long id, UUID viewer, String admin) throws SQLException {
-        Report found = admin == null ? store.first(report, SELECT + " WHERE r.id = ? AND r.author = ?", id, viewer)
-            : store.first(report, SELECT + " WHERE r.id = ? AND (r.author = ? OR r.target <> ? COLLATE NOCASE)", id, viewer, admin);
+    /** With the photos. @param admin sees all of them, a player only their own. @return null if they may not see it */
+    Report get(long id, UUID viewer, boolean admin) throws SQLException {
+        Report found = admin ? store.first(report, SELECT + " WHERE r.id = ?", id) : store.first(report, SELECT + " WHERE r.id = ? AND r.author = ?", id, viewer);
         if (found == null) return null;
         List<Long> images = store.list(row -> row.getLong(1), "SELECT image FROM report_images WHERE report = ? ORDER BY rowid", id);
         Form form = found.form();

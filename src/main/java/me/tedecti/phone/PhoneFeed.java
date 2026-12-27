@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * The endless feed of the blog or of the video app: an order of posts made for each reader, which grows while it is read.
+ * The endless feed of a part of the blog or of the video app: an order of posts made for each reader, which grows while it is read.
  *
  * <p>When the blog is opened, the posts of the last weeks are ranked: fresh and much liked or discussed ones first,
  * those of contacts and of authors the reader likes and comments on go up. What the reader has seen comes after the rest.
@@ -36,6 +36,9 @@ final class PhoneFeed {
     private static final int MAX_LENGTH = 3000;
     /** Likes plus twice the comments from which a post is called popular. */
     private static final int POPULAR = 5;
+
+    /** Which feed it is. The parts of the blog are the numbers in the database. */
+    static final int CLIPS = -1, POSTS = 0, TRADE = 1, WORK = 2;
 
     static final String CONTACT = "Ваш контакт", POPULAR_LABEL = "Популярное", NEW = "Новое", YOURS = "Ваша запись";
 
@@ -57,11 +60,15 @@ final class PhoneFeed {
     }
 
     private final Map<UUID, Feed> feeds = new ConcurrentHashMap<>();
-    private final boolean clips;
+    private final int kind;
 
-    /** @param clips the feed of the video app, otherwise of the blog */
-    PhoneFeed(boolean clips) {
-        this.clips = clips;
+    PhoneFeed(int kind) {
+        this.kind = kind;
+    }
+
+    /** Offers go from the newest one, like on a notice board: there is nothing to guess about the taste of the reader. */
+    private boolean isBoard() {
+        return kind == TRADE || kind == WORK;
     }
 
     void forget(UUID reader) {
@@ -128,7 +135,14 @@ final class PhoneFeed {
 
     private void rank(PhoneStore db, UUID reader, Set<UUID> contacts, Feed feed) throws SQLException {
         long now = System.currentTimeMillis(), since = now - RANKED_DAYS * DAY;
-        List<Post> posts = db.media().getPostsSince(reader, clips, since, RANKED_POSTS);
+        List<Post> posts = db.media().getPostsSince(reader, kind, since, RANKED_POSTS);
+        if (isBoard()) {
+            for (Post post : posts) {
+                feed.add(feed.posts.size(), post.id(), reader.equals(post.author()) ? YOURS : contacts.contains(post.author()) ? CONTACT : null);
+                feed.oldest = Math.min(feed.oldest, post.id());
+            }
+            return;
+        }
         Taste taste = db.media().getTaste(reader, since);
         List<Scored> scored = new ArrayList<>();
         for (Post post : posts) {
@@ -188,7 +202,7 @@ final class PhoneFeed {
         if (feed.posts.size() >= MAX_LENGTH) return false;
         int before = feed.posts.size();
         // Written while the feed was read: right after the current post
-        List<Post> newer = db.media().getPostsAfter(reader, clips, feed.newest, PAGE);
+        List<Post> newer = db.media().getPostsAfter(reader, kind, feed.newest, PAGE);
         int at = Math.clamp(index + 1, 0, feed.posts.size());
         for (Post post : newer.reversed()) {
             feed.add(at, post.id(), reader.equals(post.author()) ? YOURS : NEW);
@@ -197,12 +211,12 @@ final class PhoneFeed {
         if (feed.posts.size() > before) return true;
         // Then older and older, the unseen first on each page
         while (!feed.olderDone && feed.posts.size() == before) {
-            List<Post> older = db.media().getPostsBefore(reader, clips, feed.oldest, PAGE);
+            List<Post> older = db.media().getPostsBefore(reader, kind, feed.oldest, PAGE);
             if (older.size() < PAGE) feed.olderDone = true;
             List<Post> seen = new ArrayList<>();
             for (Post post : older) {
                 feed.oldest = Math.min(feed.oldest, post.id());
-                if (post.liked() || db.media().isSeen(reader, post.id())) seen.add(post);
+                if (!isBoard() && (post.liked() || db.media().isSeen(reader, post.id()))) seen.add(post);
                 else feed.add(feed.posts.size(), post.id(), null);
             }
             for (Post post : seen) feed.add(feed.posts.size(), post.id(), null);

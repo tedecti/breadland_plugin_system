@@ -1,0 +1,172 @@
+package me.tedecti.phone;
+
+import me.tedecti.phone.PhoneStore.Chat;
+import me.tedecti.phone.PhoneStore.Status;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.File;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.logging.Logger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** On a real file. The queries are run in the thread of the test: nothing else uses the database here. */
+class PhoneStoreTest {
+    private static final UUID ANN = new UUID(1, 1), BOB = new UUID(1, 2), EVE = new UUID(1, 3);
+
+    @TempDir
+    File folder;
+    private PhoneStore db;
+
+    @BeforeEach
+    void open() throws SQLException {
+        db = new PhoneStore(new File(folder, "phone.db"), Logger.getLogger("test"));
+        assertTrue(db.isOpen());
+        db.savePlayer(ANN, "Ann");
+        db.savePlayer(BOB, "Bob");
+        db.savePlayer(EVE, "Eve");
+    }
+
+    @AfterEach
+    void close() {
+        db.close();
+    }
+
+    @Test
+    void strangersWaitAmongRequests() throws SQLException {
+        Chat chat = db.openDirectChat(EVE, ANN);
+        PhoneStore.Sent sent = db.send(EVE, chat.id(), "hi", 0, 0, 2);
+        assertEquals(Set.of(ANN), sent.requests());
+        assertTrue(sent.first());
+        assertEquals(0, db.countUnread(ANN));
+        assertEquals(1, db.countRequests(ANN));
+        assertTrue(db.getChats(ANN, false, true, 10, 0).isEmpty());
+        assertEquals(1, db.getRequests(ANN, 10, 0).size());
+        assertEquals(1, db.getChats(EVE, false, true, 10, 0).size());
+
+        assertEquals(Status.TEXT_ONLY, db.send(EVE, chat.id(), "", 5, 0, 2).status());
+        assertFalse(db.send(EVE, chat.id(), "hello?", 0, 0, 2).first());
+        assertEquals(Status.WAIT, db.send(EVE, chat.id(), "HELLO", 0, 0, 2).status());
+
+        // Declined: it goes away, but the limit does not begin again
+        db.decline(ANN, chat.id());
+        assertEquals(0, db.countRequests(ANN));
+        assertEquals(Status.WAIT, db.send(EVE, chat.id(), "HELLO", 0, 0, 2).status());
+
+        db.accept(ANN, chat.id());
+        assertEquals(Status.OK, db.send(EVE, chat.id(), "HELLO", 0, 0, 2).status());
+        assertEquals(1, db.countUnread(ANN));
+    }
+
+    @Test
+    void contactsAndAnswersNeedNoRequest() throws SQLException {
+        db.addContact(ANN, BOB);
+        Chat chat = db.openDirectChat(BOB, ANN);
+        assertTrue(db.send(BOB, chat.id(), "hi", 0, 0, 1).requests().isEmpty());
+        assertEquals(1, db.countUnread(ANN));
+
+        Chat other = db.openDirectChat(EVE, ANN);
+        db.send(EVE, other.id(), "hi", 0, 0, 1);
+        assertEquals(1, db.countRequests(ANN));
+        db.addContact(ANN, EVE);
+        assertEquals(0, db.countRequests(ANN));
+        // It does not become a request again
+        db.removeContact(ANN, EVE);
+        assertEquals(0, db.countRequests(ANN));
+
+        Chat third = db.openDirectChat(EVE, BOB);
+        db.send(EVE, third.id(), "hi", 0, 0, 1);
+        db.send(BOB, third.id(), "hello", 0, 0, 1);
+        assertEquals(0, db.countRequests(BOB));
+        assertEquals(Status.OK, db.send(EVE, third.id(), "again", 0, 0, 1).status());
+    }
+
+    @Test
+    void groupsOfStrangers() throws SQLException {
+        Chat group = db.createGroup(EVE, "Club");
+        db.addContact(BOB, EVE);
+        assertEquals(Status.OK, db.addToGroup(EVE, group.id(), ANN, 10));
+        assertEquals(Status.OK, db.addToGroup(EVE, group.id(), BOB, 10));
+        assertEquals(1, db.countRequests(ANN));
+        assertEquals(0, db.countRequests(BOB));
+        db.decline(ANN, group.id());
+        assertNull(db.getChat(ANN, group.id()));
+    }
+
+    @Test
+    void pinnedGoFirst() throws SQLException {
+        Chat first = db.openDirectChat(ANN, BOB), second = db.openDirectChat(ANN, EVE);
+        db.send(ANN, first.id(), "1", 0, 0, 5);
+        db.send(ANN, second.id(), "2", 0, 0, 5);
+        assertEquals(second, db.getChats(ANN, false, true, 10, 0).getFirst().chat());
+        assertEquals(Status.OK, db.togglePin(ANN, first.id(), 1));
+        assertEquals(first, db.getChats(ANN, false, true, 10, 0).getFirst().chat());
+        assertTrue(db.getChats(ANN, false, true, 10, 0).getFirst().pinned());
+        assertEquals(Status.FULL, db.togglePin(ANN, second.id(), 1));
+        assertEquals(Status.OK, db.togglePin(ANN, first.id(), 1));
+        assertFalse(db.getChats(ANN, false, true, 10, 0).stream().anyMatch(PhoneStore.Summary::pinned));
+    }
+
+    @Test
+    void partsOfTheBlogAndSharing() throws SQLException {
+        long post = db.media().addPost(ANN, "hello", 0, PhoneFeed.POSTS), offer = db.media().addPost(ANN, "diamonds", 0, PhoneFeed.TRADE);
+        PhoneFeed trade = new PhoneFeed(PhoneFeed.TRADE), posts = new PhoneFeed(PhoneFeed.POSTS), work = new PhoneFeed(PhoneFeed.WORK);
+        assertEquals(offer, trade.at(db, BOB, Set.of(), 0));
+        assertNull(trade.at(db, BOB, Set.of(), 1));
+        assertEquals(post, posts.at(db, BOB, Set.of(), 0));
+        assertNull(work.at(db, BOB, Set.of(), 0));
+
+        Chat chat = db.openDirectChat(BOB, EVE);
+        db.send(BOB, chat.id(), "", 0, offer, 5);
+        List<PhoneStore.Message> messages = db.getMessages(EVE, chat.id(), 10);
+        assertEquals(new PhoneStore.SharedPost(offer, ANN, "Ann", "diamonds", false), messages.getFirst().post());
+        // Not for those the author has blocked, and not after it is deleted
+        db.setBlocked(ANN, EVE, true);
+        assertNull(db.getMessages(EVE, chat.id(), 10).getFirst().post().author());
+        db.setBlocked(ANN, EVE, false);
+        db.media().deletePost(ANN, false, offer);
+        assertNull(db.getMessages(EVE, chat.id(), 10).getFirst().post().author());
+    }
+
+    @Test
+    void administratorsSeeEveryComplaint() throws SQLException {
+        var about = new PhoneReportStore.Form("Игрок", "Ann", "something happened", "now", "", "", List.of());
+        long byBob = db.reports().add(BOB, about, 1), byAnn = db.reports().add(ANN, about, 2);
+        assertEquals(2, db.reports().count(PhoneReportStore.Status.PENDING));
+        assertEquals(List.of(byBob, byAnn), db.reports().with(PhoneReportStore.Status.PENDING, 10, 0).stream().map(PhoneReportStore.Report::id).toList());
+        assertEquals(byBob, db.reports().get(byBob, ANN, true).id());
+        // A player still sees only their own
+        assertNull(db.reports().get(byBob, ANN, false));
+        assertEquals(byAnn, db.reports().get(byAnn, ANN, false).id());
+    }
+
+    @Test
+    void notesAndGames() throws SQLException {
+        long note = db.notes().add(ANN, 2);
+        db.notes().save(ANN, note, "one\ntwo");
+        db.notes().save(BOB, note, "stolen");
+        assertEquals("one\ntwo", db.notes().get(ANN, note).text());
+        assertNull(db.notes().get(BOB, note));
+        long second = db.notes().add(ANN, 2);
+        db.notes().save(ANN, second, "later");
+        assertEquals(0, db.notes().add(ANN, 2));
+        db.notes().togglePin(ANN, note);
+        assertEquals(note, db.notes().of(ANN).getFirst().id());
+
+        long game = db.chess().add(ANN, BOB, 0, ANN, PhoneChessStore.State.PLAYING);
+        assertTrue(db.chess().get(game).isTurnOf(ANN));
+        db.chess().update(game, "e2e4", PhoneChessStore.State.PLAYING, null);
+        assertTrue(db.chess().get(game).isTurnOf(BOB));
+        assertFalse(db.chess().get(game).isTurnOf(ANN));
+        assertEquals("Ann", db.chess().get(game).otherName(BOB));
+    }
+}

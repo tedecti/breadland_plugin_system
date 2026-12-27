@@ -16,11 +16,15 @@ public class PhoneSettings {
     private final NamespacedKey wallpaperKey;
     private final NamespacedKey caseKey;
     private final NamespacedKey quietKey;
+    private final NamespacedKey ringtoneKey;
+    private final NamespacedKey soundKey;
 
     public PhoneSettings(Plugin plugin) {
         this.wallpaperKey = new NamespacedKey(plugin, "phone_wallpaper");
         this.caseKey = new NamespacedKey(plugin, "phone_case");
         this.quietKey = new NamespacedKey(plugin, "phone_quiet");
+        this.ringtoneKey = new NamespacedKey(plugin, "phone_ringtone");
+        this.soundKey = new NamespacedKey(plugin, "phone_sound");
     }
 
     public String getWallpaper(Player player) {
@@ -37,6 +41,23 @@ public class PhoneSettings {
 
     public boolean setCase(Player player, String id) {
         return set(player, caseKey, CASES, id);
+    }
+
+    public String getRingtone(Player player) {
+        return get(player, ringtoneKey, PhoneSounds.RINGTONES);
+    }
+
+    public boolean setRingtone(Player player, String id) {
+        return set(player, ringtoneKey, PhoneSounds.RINGTONES, id);
+    }
+
+    /** What is heard with a message. */
+    public String getSound(Player player) {
+        return get(player, soundKey, PhoneSounds.SOUNDS);
+    }
+
+    public boolean setSound(Player player, String id) {
+        return set(player, soundKey, PhoneSounds.SOUNDS, id);
     }
 
     /** "Do not disturb": messages come without a sound and a notification. */
@@ -60,7 +81,7 @@ public class PhoneSettings {
         return true;
     }
 
-    private static Map<String, String> ordered(String... pairs) {
+    static Map<String, String> ordered(String... pairs) {
         Map<String, String> result = new LinkedHashMap<>();
         for (int i = 0; i < pairs.length; i += 2) {
             result.put(pairs[i], pairs[i + 1]);
