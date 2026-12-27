@@ -45,6 +45,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     /** Whose phone was unlocked and has not left the hand since, and the last screen on it: it opens there. The mod counts the same way. */
     private final Map<UUID, String> unlocked = new HashMap<>();
     private final Map<UUID, Long> lastPhoto = new HashMap<>();
+    private final PhoneStats stats = new PhoneStats();
     private final PhoneStore store;
     private final PhoneSocial social;
     private final PhonePrinter printer;
@@ -67,6 +68,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         this.settings = new PhoneSettings(plugin);
         this.item = new PhoneItem(plugin, settings, player -> getUnread(player) > 0, this::activity);
         this.store = new PhoneStore(new File(plugin.getDataFolder(), "phone.db"), plugin.getLogger());
+        this.store.setStats(stats);
         this.printer = new PhonePrinter(plugin, store);
         this.social = new PhoneSocial(plugin, this, store, printer);
         VoiceChatBridge voice = loadVoice();
@@ -77,11 +79,13 @@ public class PhoneManager implements PhoneModLink.Taps {
         this.notes = new PhoneNotes(this, social);
         this.games = new PhoneGames(plugin, this, social);
         this.sounds = new PhoneSounds(plugin);
-        this.mod = new PhoneModLink(plugin, calls, this);
+        this.mod = new PhoneModLink(plugin, calls, this, stats);
         load();
         this.callTask = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
+            long from = System.nanoTime();
             calls.tick();
             clips.tick();
+            stats.add(PhoneStats.TICK, from);
         }, 1L, 1L);
         this.secondTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tickSecond, 20L, 20L);
     }
@@ -159,6 +163,10 @@ public class PhoneManager implements PhoneModLink.Taps {
 
     PhoneModLink getMod() {
         return mod;
+    }
+
+    PhoneStats getStats() {
+        return stats;
     }
 
     PhoneTime getTime() {
@@ -444,6 +452,7 @@ public class PhoneManager implements PhoneModLink.Taps {
 
     /** Whoever has put the phone in a pocket or given it away does not use it any more. */
     private void tickSecond() {
+        long from = System.nanoTime();
         music.tickSecond();
         clips.tickSecond();
         games.tickSecond();
@@ -456,6 +465,7 @@ public class PhoneManager implements PhoneModLink.Taps {
             if (player == null) sessions.remove(id);
             else if (!item.isHolding(player)) putAway(player);
         }
+        stats.add(PhoneStats.SECOND, from);
     }
 
     public void sendMessage(CommandSender receiver, String path, String... replacements) {

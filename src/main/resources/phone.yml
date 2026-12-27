@@ -123,7 +123,7 @@ mod:
   max-kbps: 2000
 
 messages:
-  usage: '&7Использование: /phone <give [ник]|video <файл> [подпись]|reload>'
+  usage: '&7Использование: /phone <give [ник]|video <файл> [подпись]|stats|reload>'
   player-not-found: '&cИгрок не найден.'
   given: '&aТелефон выдан: %player%'
   missed: '&aНепрочитанных сообщений в телефоне: %count%'

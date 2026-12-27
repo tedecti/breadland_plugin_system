@@ -66,11 +66,13 @@ class PhoneModLink implements PluginMessageListener {
     private final Plugin plugin;
     private final Calls calls;
     private final Taps taps;
+    private final PhoneStats stats;
     private final Map<UUID, Client> clients = new HashMap<>();
     private boolean enabled;
     private int width, height, fps, kbps;
 
-    PhoneModLink(Plugin plugin, Calls calls, Taps taps) {
+    PhoneModLink(Plugin plugin, Calls calls, Taps taps, PhoneStats stats) {
+        this.stats = stats;
         this.taps = taps;
         this.plugin = plugin;
         this.calls = calls;
@@ -198,7 +200,9 @@ class PhoneModLink implements PluginMessageListener {
             plugin.getServer().getScheduler().runTask(plugin, () -> receive(player, data));
             return;
         }
+        long from = System.nanoTime();
         receive(player, data);
+        stats.add(PhoneStats.MESSAGE, from);
     }
 
     private void receive(Player player, byte[] data) {

@@ -175,6 +175,8 @@ public class PhoneStore {
     private final PhoneNoteStore notes = new PhoneNoteStore(this);
     private final PhoneChessStore chess = new PhoneChessStore(this);
     private Connection connection;
+    /** Null in tests. */
+    private PhoneStats stats;
 
     public PhoneStore(File file, Logger logger) {
         this.logger = logger;
@@ -197,6 +199,10 @@ public class PhoneStore {
             logger.log(Level.SEVERE, "Could not open " + file + ", chats and contacts on phones will not work", e);
             closeConnection();
         }
+    }
+
+    void setStats(PhoneStats stats) {
+        this.stats = stats;
     }
 
     private void upgrade() throws SQLException {
@@ -242,8 +248,11 @@ public class PhoneStore {
     /** Runs a query on the database thread. onDone gets the result there; it is not called if the query fails. */
     public <T> void run(Query<T> query, Consumer<T> onDone) {
         if (!isOpen()) return;
+        long asked = System.nanoTime();
         try {
             executor.execute(() -> {
+                if (stats != null) stats.add(PhoneStats.WAITING, asked);
+                long from = System.nanoTime();
                 T result;
                 try {
                     result = query.run(this);
@@ -257,6 +266,7 @@ public class PhoneStore {
                     }
                     return;
                 }
+                if (stats != null) stats.add(PhoneStats.QUERY, from);
                 onDone.accept(result);
             });
         } catch (RejectedExecutionException ignored) {
