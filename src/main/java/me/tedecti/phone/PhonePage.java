@@ -105,8 +105,9 @@ public sealed interface PhonePage {
      * @param action what a tap on the message does
      * @param share  a post in the message, null if there is none
      * @param id     its number, 0 if nobody can react to it
+     * @param secret the text that only the mods of the two can read, null if it is not locked
      */
-    record Line(UUID sender, String name, String text, String time, long image, String action, String status, Share share, long id, List<Reaction> reactions) {}
+    record Line(UUID sender, String name, String text, String time, long image, String action, String status, Share share, long id, List<Reaction> reactions, byte[] secret) {}
 
     /** @param kind one of {@link PhoneReactionStore}; a comment has only the first one, a heart */
     record Reaction(int kind, int count, boolean mine) {}
@@ -118,8 +119,10 @@ public sealed interface PhonePage {
      * @param online null if it does not matter here
      * @param call   what the button with a handset does, null for no button
      * @param video  the same for the button with a camera
+     * @param own    the open key that others get for this player, null if there is none
+     * @param key    that of the other one
      */
-    record Header(UUID head, Boolean online, String call, String video) {}
+    record Header(UUID head, Boolean online, String call, String video, byte[] own, byte[] key) {}
 
     /**
      * A chat, or comments to a post.

@@ -431,6 +431,11 @@ public class PhoneManager implements PhoneModLink.Taps {
     }
 
     @Override
+    public void chatKey(Player player, byte[] key, boolean replace) {
+        social.setKey(player, key, replace);
+    }
+
+    @Override
     public void photo(Player player, byte[] jpeg) {
         long now = System.currentTimeMillis();
         if (!"app/camera".equals(getScreen(player)) || !item.isHolding(player)) return;

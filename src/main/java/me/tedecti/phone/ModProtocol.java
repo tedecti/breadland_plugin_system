@@ -12,14 +12,14 @@ import java.util.UUID;
  * byte with its length and UTF-8.
  */
 final class ModProtocol {
-    static final int VERSION = 10;
+    static final int VERSION = 11;
     static final String CONTROL = "breadland:phone";
     static final String VIDEO = "breadland:video";
     static final int MAX_JPEG = 30_000;
 
     static final byte SCREEN = 0x04;
     private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, CLIP = 0x0A, FRAME = 0x10, ACK = 0x11;
-    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26, CLIP_WANT = 0x27;
+    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26, CLIP_WANT = 0x27, CHAT_KEY = 0x28;
 
     /** From the mod. */
     sealed interface Message {}
@@ -51,6 +51,9 @@ final class ModProtocol {
 
     /** @param clip 0 to stop. @param received how much of the file the mod has: both the answer to a part and the place to begin from */
     record ClipWant(long clip, int received) implements Message {}
+
+    /** The open key of the player for chats, see PhoneSecrets. @param replace in place of the one there is; otherwise only if there is none */
+    record ChatKey(boolean replace, byte[] key) implements Message {}
 
     /** @param camera the order of {@link PhoneCalls.Camera}, the same in the mod */
     record Peer(UUID id, String name, boolean streams, boolean muted, int camera) {}
@@ -179,6 +182,13 @@ final class ModProtocol {
                 }
                 case UPLOAD_CANCEL -> new UploadCancel();
                 case CLIP_WANT -> new ClipWant(in.getLong(), in.getInt());
+                case CHAT_KEY -> {
+                    boolean replace = in.get() != 0;
+                    if (in.remaining() != PhoneSecrets.KEY) yield null;
+                    byte[] key = new byte[PhoneSecrets.KEY];
+                    in.get(key);
+                    yield new ChatKey(replace, key);
+                }
                 default -> null;
             };
         } catch (BufferUnderflowException e) {

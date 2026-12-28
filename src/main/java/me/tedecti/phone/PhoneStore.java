@@ -40,14 +40,15 @@ public class PhoneStore {
      * @param sender null for notes like "Steve вышел"
      * @param image  id of a photo in PhoneMediaStore, 0 if there is none
      * @param post   a post or a video sent here, null if there is none
+     * @param secret the text locked by the mod of the sender, null if it is not; then the text is empty
      */
-    public record Message(long id, UUID sender, String senderName, String text, long at, long image, SharedPost post) {}
+    public record Message(long id, UUID sender, String senderName, String text, long at, long image, SharedPost post, byte[] secret) {}
 
     /** @param author null if the post is deleted or the reader may not see it */
     public record SharedPost(long id, UUID author, String authorName, String text, boolean video) {}
 
-    /** WAIT: the chat is only a request yet, and there are enough messages in it. TEXT_ONLY: no pictures in a request. */
-    public enum Status { OK, NOT_FOUND, ALREADY, FULL, BLOCKED, BLOCKED_BY_YOU, WAIT, TEXT_ONLY }
+    /** WAIT: the chat is only a request yet, and there are enough messages in it. TEXT_ONLY: no pictures in a request. KEY: the text must be locked, and with the present keys. */
+    public enum Status { OK, NOT_FOUND, ALREADY, FULL, BLOCKED, BLOCKED_BY_YOU, WAIT, TEXT_ONLY, KEY }
 
     /**
      * @param unread   how many unread messages each recipient has now; those who have blocked the sender are left out
@@ -166,6 +167,11 @@ public class PhoneStore {
                 + " PRIMARY KEY (message, player)) WITHOUT ROWID",
             "CREATE TABLE comment_likes (comment INTEGER NOT NULL REFERENCES comments (id) ON DELETE CASCADE, player TEXT NOT NULL, PRIMARY KEY (comment, player)) WITHOUT ROWID",
         },
+        {
+            // Texts that the server cannot read, and the open keys they are locked with. See PhoneSecrets
+            "CREATE TABLE chat_keys (player TEXT PRIMARY KEY, key BLOB NOT NULL, changed_at INTEGER NOT NULL) WITHOUT ROWID",
+            "ALTER TABLE messages ADD COLUMN secret BLOB",
+        },
     };
 
     private static final int KEPT_CALLS = 100;
@@ -259,7 +265,10 @@ public class PhoneStore {
         return connection != null;
     }
 
-    /** Runs a query on the database thread. onDone gets the result there; it is not called if the query fails. */
+    /**
+     * Runs a query on the database thread. onDone gets the result there; it is not called if the query fails. Whatever goes
+     * wrong, an Error too, nothing of the query stays: the next one must not save the half of it.
+     */
     public <T> void run(Query<T> query, Consumer<T> onDone) {
         if (!isOpen()) return;
         long asked = System.nanoTime();
@@ -271,7 +280,7 @@ public class PhoneStore {
                 try {
                     result = query.run(this);
                     connection.commit();
-                } catch (SQLException | RuntimeException e) {
+                } catch (Throwable e) {
                     logger.log(Level.SEVERE, "A phone database query failed", e);
                     try {
                         connection.rollback();
@@ -325,6 +334,20 @@ public class PhoneStore {
 
     public Person getPlayer(UUID id) throws SQLException {
         return first(PERSON, "SELECT id, name FROM players WHERE id = ?", id);
+    }
+
+    // --- Open keys for chats ---
+
+    /** @return null if the player has not been here with a mod that can lock messages */
+    public byte[] getKey(UUID player) throws SQLException {
+        return player == null ? null : first(row -> row.getBytes(1), "SELECT key FROM chat_keys WHERE player = ?", player);
+    }
+
+    /** @return whether it is another key now */
+    public boolean setKey(UUID player, byte[] key, boolean replace) throws SQLException {
+        long now = System.currentTimeMillis();
+        if (update("INSERT OR IGNORE INTO chat_keys VALUES (?, ?, ?)", player, key, now) > 0) return true;
+        return replace && update("UPDATE chat_keys SET key = ?, changed_at = ? WHERE player = ? AND key <> ?", key, now, player, key) > 0;
     }
 
     // --- Contacts and blocks ---
@@ -436,7 +459,7 @@ public class PhoneStore {
     private List<Summary> chats(UUID player, boolean accepted, boolean onlyUnread, boolean byPin, int limit, int offset) throws SQLException {
         String unread = "(SELECT COUNT(*) FROM messages m WHERE m.chat = c.id AND " + IS_UNREAD + ")";
         return list(row -> new Summary(chat(row), row.getString("sender_name"), row.getString("text"), row.getLong("sent_at"), row.getInt("unread"), row.getLong("pinned_at") > 0),
-            "SELECT " + CHAT_COLUMNS + ", s.name AS sender_name, CASE WHEN l.post IS NOT NULL AND l.text = '' THEN CASE WHEN EXISTS (SELECT 1 FROM posts s2 WHERE s2.id = l.post AND s2.clip IS NOT NULL) THEN 'TikTok' ELSE 'Запись из блога' END WHEN l.image IS NOT NULL AND l.text = '' THEN 'Фото' ELSE l.text END AS text, l.sent_at, me.pinned_at, " + unread + " AS unread" + CHAT_JOINS
+            "SELECT " + CHAT_COLUMNS + ", s.name AS sender_name, CASE WHEN l.secret IS NOT NULL THEN 'Зашифровано' WHEN l.post IS NOT NULL AND l.text = '' THEN CASE WHEN EXISTS (SELECT 1 FROM posts s2 WHERE s2.id = l.post AND s2.clip IS NOT NULL) THEN 'TikTok' ELSE 'Запись из блога' END WHEN l.image IS NOT NULL AND l.text = '' THEN 'Фото' ELSE l.text END AS text, l.sent_at, me.pinned_at, " + unread + " AS unread" + CHAT_JOINS
                 + " JOIN messages l ON l.id = (SELECT MAX(id) FROM messages WHERE chat = c.id AND id > me.since_id)"
                 + " LEFT JOIN players s ON s.id = l.sender"
                 + " WHERE me.player = ? AND me.accepted = " + (accepted ? 1 : 0) + (onlyUnread ? " AND " + unread + " > 0" : "")
@@ -446,8 +469,8 @@ public class PhoneStore {
     /** The last messages the player can see, from old to new. */
     public List<Message> getMessages(UUID player, long chat, int limit) throws SQLException {
         return list(row -> new Message(row.getLong("id"), uuid(row.getString("sender")), row.getString("name"), row.getString("text"), row.getLong("sent_at"), row.getLong("image"),
-                row.getLong("post") == 0 ? null : new SharedPost(row.getLong("post"), uuid(row.getString("author")), row.getString("author_name"), row.getString("post_text"), row.getLong("clip") != 0)),
-            "SELECT m.id, m.sender, p.name, m.text, m.sent_at, m.image, m.post, s.author, a.name AS author_name, s.text AS post_text, s.clip"
+                row.getLong("post") == 0 ? null : new SharedPost(row.getLong("post"), uuid(row.getString("author")), row.getString("author_name"), row.getString("post_text"), row.getLong("clip") != 0), row.getBytes("secret")),
+            "SELECT m.id, m.sender, p.name, m.text, m.sent_at, m.image, m.post, m.secret, s.author, a.name AS author_name, s.text AS post_text, s.clip"
                 + " FROM messages m JOIN members me ON me.chat = m.chat AND me.player = ? LEFT JOIN posts s ON s.id = m.post"
                 + " AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.owner = me.player AND b.blocked = s.author OR b.owner = s.author AND b.blocked = me.player)"
                 + " LEFT JOIN players a ON a.id = s.author LEFT JOIN players p ON p.id = m.sender WHERE m.chat = ? AND m.id > me.since_id ORDER BY m.id DESC LIMIT ?",
@@ -491,8 +514,19 @@ public class PhoneStore {
      * @param requestLimit how many messages may be written to someone who has not accepted the chat
      */
     public Sent send(UUID sender, long chatId, String text, long image, long post, int requestLimit) throws SQLException {
+        return send(sender, chatId, text, null, image, post, requestLimit);
+    }
+
+    /** @param secret made by the mod of the sender. The server only looks whether the receiver will be able to open it */
+    public Sent sendSecret(UUID sender, long chatId, byte[] secret, int requestLimit) throws SQLException {
+        return send(sender, chatId, "", secret, 0, 0, requestLimit);
+    }
+
+    private Sent send(UUID sender, long chatId, String text, byte[] secret, long image, long post, int requestLimit) throws SQLException {
         Chat chat = getChat(sender, chatId);
         if (chat == null) return Sent.failed(Status.NOT_FOUND);
+        byte[] own = chat.group() ? null : getKey(sender), other = chat.group() ? null : getKey(chat.other());
+        if (secret != null ? !PhoneSecrets.isFor(secret, own, other) : !text.isEmpty() && own != null && other != null) return Sent.failed(Status.KEY);
         if (!chat.group()) {
             if (isBlocked(sender, chat.other())) return Sent.failed(Status.BLOCKED_BY_YOU);
             if (isBlocked(chat.other(), sender)) return Sent.failed(Status.BLOCKED);
@@ -509,8 +543,8 @@ public class PhoneStore {
             }
         }
 
-        update("INSERT INTO messages (chat, sender, text, sent_at, image, post) VALUES (?, ?, ?, ?, ?, ?)", chatId, sender, text, System.currentTimeMillis(),
-            image == 0 ? null : image, post == 0 ? null : post);
+        update("INSERT INTO messages (chat, sender, text, sent_at, image, post, secret) VALUES (?, ?, ?, ?, ?, ?, ?)", chatId, sender, text, System.currentTimeMillis(),
+            image == 0 ? null : image, post == 0 ? null : post, secret);
         // Whoever answers agrees to talk
         accept(sender, chatId);
         markRead(sender, chatId);

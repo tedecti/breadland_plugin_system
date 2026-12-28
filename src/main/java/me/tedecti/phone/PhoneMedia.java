@@ -299,7 +299,7 @@ class PhoneMedia {
         List<PhonePage.Line> lines = new ArrayList<>();
         for (PhoneMediaStore.Comment each : hasMore ? comments.subList(1, comments.size()) : comments) {
             lines.add(new PhonePage.Line(each.author(), each.authorName(), each.text(), phones.getTime().shortTime(each.at()), 0, "contact/" + each.author(), null, null, each.id(),
-                each.likes() == 0 ? List.of() : List.of(new PhonePage.Reaction(0, each.likes(), each.liked()))));
+                each.likes() == 0 ? List.of() : List.of(new PhonePage.Reaction(0, each.likes(), each.liked())), null));
         }
         return new ChatPage("Комментарии", "post/" + id, null, "comment/" + id, "Комментарий", maxCommentLength, null, true,
             lines, PhoneSocial.older("comments/" + id, pages, hasMore), null, "likecomment/" + id + "/", null, List.of());

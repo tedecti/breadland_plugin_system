@@ -8,7 +8,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.nio.ByteBuffer;
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -16,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -64,6 +67,98 @@ class PhoneStoreTest {
         db = new PhoneStore(new File(folder, "phone.db"), Logger.getLogger("test"));
         assertEquals("Ann299", db.getPlayer(ANN).name());
         assertEquals("ok", db.first(row -> row.getString(1), "PRAGMA integrity_check"));
+    }
+
+    @Test
+    void nothingStaysOfAQueryThatBreaks() throws Exception {
+        for (Throwable problem : new Throwable[]{new StackOverflowError(), new IllegalStateException(), new SQLException()}) {
+            db.run(store -> {
+                store.addContact(ANN, BOB);
+                if (problem instanceof Error error) throw error;
+                if (problem instanceof RuntimeException exception) throw exception;
+                throw (SQLException) problem;
+            }, result -> { });
+            CountDownLatch done = new CountDownLatch(1);
+            boolean[] found = {true};
+            // It commits too, and must not save what was left by the one before
+            db.run(store -> store.isContact(ANN, BOB), result -> {
+                found[0] = result;
+                done.countDown();
+            });
+            assertTrue(done.await(10, TimeUnit.SECONDS));
+            assertFalse(found[0], problem.toString());
+        }
+    }
+
+    private static byte[] key(int value) {
+        byte[] key = new byte[PhoneSecrets.KEY];
+        Arrays.fill(key, (byte) value);
+        return key;
+    }
+
+    private static byte[] secret(byte[] from, byte[] to) {
+        return ByteBuffer.allocate(100).put((byte) 1).put(from).put(to).array();
+    }
+
+    @Test
+    void secretsAreKeptAsTheyAre() throws SQLException {
+        db.addContact(ANN, BOB);
+        db.addContact(BOB, ANN);
+        long chat = db.openDirectChat(ANN, BOB).id();
+        byte[] ann = key(1), bob = key(2), secret = secret(ann, bob);
+        assertNull(db.getKey(ANN));
+        assertTrue(db.setKey(ANN, ann, false));
+        assertEquals(Status.KEY, db.sendSecret(ANN, chat, secret, 5).status());
+        // Bob has no key yet: a text goes as it is
+        assertEquals(Status.OK, db.send(ANN, chat, "open", 0, 0, 5).status());
+        assertTrue(db.setKey(BOB, bob, false));
+        assertEquals(Status.KEY, db.send(ANN, chat, "open", 0, 0, 5).status());
+        assertEquals(Status.OK, db.sendSecret(ANN, chat, secret, 5).status());
+        assertArrayEquals(secret, db.getMessages(BOB, chat, 1).getFirst().secret());
+        assertEquals("", db.getMessages(BOB, chat, 1).getFirst().text());
+        assertNull(db.getMessages(BOB, chat, 2).getFirst().secret());
+        assertEquals("Зашифровано", db.getChats(BOB, false, true, 10, 0).getFirst().lastText());
+        assertEquals(1 + 1, db.countUnread(BOB));
+
+        // The first key stays until the player wants another one
+        assertFalse(db.setKey(BOB, key(3), false));
+        assertArrayEquals(bob, db.getKey(BOB));
+        assertFalse(db.setKey(BOB, bob, true));
+        assertTrue(db.setKey(BOB, key(3), true));
+        assertEquals(Status.KEY, db.sendSecret(ANN, chat, secret, 5).status());
+        assertEquals(Status.OK, db.sendSecret(ANN, chat, secret(ann, key(3)), 5).status());
+
+        // Not in groups, and not by strangers
+        assertEquals(Status.KEY, db.sendSecret(ANN, db.createGroup(ANN, "g").id(), secret, 5).status());
+        assertEquals(Status.NOT_FOUND, db.sendSecret(EVE, chat, secret, 5).status());
+    }
+
+    @Test
+    void secretsFromTheModCanBeAnything() {
+        java.util.Base64.Encoder base = java.util.Base64.getEncoder();
+        assertNull(PhoneSecrets.read(null));
+        assertNull(PhoneSecrets.read("?"));
+        assertNull(PhoneSecrets.read(base.encodeToString(new byte[100])));
+        assertNull(PhoneSecrets.read(base.encodeToString(Arrays.copyOf(secret(key(1), key(2)), 93))));
+        assertArrayEquals(secret(key(1), key(2)), PhoneSecrets.read(base.encodeToString(secret(key(1), key(2)))));
+        byte[] most = Arrays.copyOf(secret(key(1), key(2)), PhoneSecrets.MOST);
+        assertArrayEquals(most, PhoneSecrets.read(base.encodeToString(most)));
+        assertNull(PhoneSecrets.read(base.encodeToString(Arrays.copyOf(most, most.length + 1))));
+    }
+
+    /** The same bytes are read in the tests of the mod. */
+    @Test
+    void theChatOnTheWire() {
+        UUID id = new UUID(1, 2);
+        PhonePage.Line line = new PhonePage.Line(id, null, "", null, 0, null, null, null, 17, List.of(), new byte[]{1, 2, 3});
+        String hex = java.util.HexFormat.of().formatHex(ModScreens.write(new ModScreens.View("chat/1", true, "red", "ocean", false, 0), new PhonePage.ChatPage("Bob", "b", "d", "s", "h", 256,
+            "a", false, List.of(line), null, new PhonePage.Header(id, true, "c", null, key(7), null), "z", null, List.of())));
+        assertTrue(hex.endsWith("0000000000000011" + "00" + "0003010203" + "ffff" + "01" + "00000000000000010000000000000002" + "01" + "000163" + "ffff" + "01" + "07".repeat(32) + "00"
+            + "00017a" + "ffff" + "00"), hex);
+        byte[] message = ByteBuffer.allocate(34).put((byte) 0x28).put((byte) 1).put(key(7)).array();
+        assertArrayEquals(key(7), ((ModProtocol.ChatKey) ModProtocol.read(message)).key());
+        assertNull(ModProtocol.read(Arrays.copyOf(message, 33)));
+        assertNull(ModProtocol.read(Arrays.copyOf(message, 35)));
     }
 
     @Test

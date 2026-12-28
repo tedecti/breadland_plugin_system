@@ -334,7 +334,7 @@ public class PhoneSocial {
         boolean direct = accepted && !chat.group() && chat.other() != null && !db.isBlocked(viewer.id(), chat.other());
         PhonePage.Header header = new PhonePage.Header(chat.group() ? null : chat.other(), chat.group() ? null : viewer.online().containsKey(chat.other()),
             chat.group() ? accepted ? "callgroup/" + chatId : null : direct ? "voicecall/" + chat.other() : null,
-            direct && phones.getCalls().hasVideo() ? "call/" + chat.other() : null);
+            direct && phones.getCalls().hasVideo() ? "call/" + chat.other() : null, chat.group() ? null : db.getKey(viewer.id()), chat.group() ? null : db.getKey(chat.other()));
         String question = accepted ? null : chat.group() ? "Вас добавил в группу игрок не из контактов" : "Этого игрока нет в ваших контактах";
         List<Button> answers = accepted ? List.of() : List.of(new Button("Принять", "acceptrequest/" + chatId, false), new Button("Удалить", "declinerequest/" + chatId, true));
         String sentStatus = !chat.group() && chat.other() != null && !db.isAccepted(chat.other(), chatId) ? "Запрос отправлен" : "Отправлено";
@@ -372,7 +372,7 @@ public class PhoneSocial {
             List<PhonePage.Reaction> shown = reactions.getOrDefault(message.id(), List.of()).stream().map(each -> new PhonePage.Reaction(each.kind(), each.count(), each.mine())).toList();
             lines.add(new PhonePage.Line(message.sender(), message.senderName(), message.text(),
                 message.at() - previous > SILENCE_MILLIS ? phones.getTime().messageTime(message.at()) : null, message.image(), action, statuses.get(message.id()),
-                share(message.post(), chat), message.sender() == null ? 0 : message.id(), shown));
+                share(message.post(), chat), message.sender() == null ? 0 : message.id(), shown, message.secret()));
             previous = message.at();
         }
         return lines;
@@ -467,6 +467,7 @@ public class PhoneSocial {
         if (media.click(player, parts, input)) return true;
         switch (parts[0]) {
             case "send" -> send(player, chatId, clean(input, maxLength));
+            case "sendsecret" -> sendSecret(player, chatId, input);
             case "react" -> react(player, chatId, number(parts, 2), number(parts, 3));
             case "pin" -> act(player, db -> db.togglePin(self, chatId, MAX_PINNED), status ->
                 phones.show(player, CHATS, Notice.of(status == Status.FULL ? "Закрепить можно не больше " + MAX_PINNED + " чатов" : "")));
@@ -572,8 +573,48 @@ public class PhoneSocial {
                 case BLOCKED_BY_YOU -> phones.show(player, compose, new Notice("Вы заблокировали этого игрока", text));
                 case BLOCKED -> phones.show(player, compose, new Notice("Сообщение не доставлено", text));
                 case WAIT -> phones.show(player, compose, new Notice(WAIT, text));
+                case KEY -> unsent(player, chatId, "Чат теперь зашифрован, отправьте ещё раз");
                 default -> phones.show(player, CHATS);
             }
+        });
+    }
+
+    /** @param input the locked text in Base64. What is in it only the mods of the two know */
+    private void sendSecret(Player player, int chatId, String input) {
+        byte[] secret = PhoneSecrets.read(input);
+        if (secret == null) return;
+        if (!passCooldown(player)) {
+            unsent(player, chatId, "Не так быстро");
+            return;
+        }
+        UUID self = player.getUniqueId();
+        String name = player.getName();
+        query(db -> db.sendSecret(self, chatId, secret, requestLimit), sent -> {
+            if (sent.status() == Status.OK) deliver(sent, self, name, "Новое сообщение");
+            if (!phones.isOpen(player)) return;
+            switch (sent.status()) {
+                case OK -> phones.show(player, "chat/" + chatId);
+                case BLOCKED_BY_YOU -> unsent(player, chatId, "Вы заблокировали этого игрока");
+                case BLOCKED -> unsent(player, chatId, "Сообщение не доставлено");
+                case WAIT -> unsent(player, chatId, WAIT);
+                case KEY -> unsent(player, chatId, "Ключ сменился, нажмите «Шифр.»");
+                default -> phones.show(player, CHATS);
+            }
+        });
+    }
+
+    /** The server does not have the text to give it back, but the mod does: it returns it to the field. */
+    private void unsent(Player player, int chatId, String why) {
+        phones.show(player, "chat/" + chatId);
+        phones.getMod().notify(player, null, 3, "Не отправлено", why, "unsent");
+    }
+
+    /** Those who have a chat with this player open will see the new key when they open it again or write. */
+    void setKey(Player player, byte[] key, boolean replace) {
+        UUID self = player.getUniqueId();
+        query(db -> db.setKey(self, key, replace), changed -> {
+            String screen = phones.getScreen(player);
+            if (changed && player.isOnline() && screen != null && isPage(screen, "chat")) phones.show(player, screen);
         });
     }
 

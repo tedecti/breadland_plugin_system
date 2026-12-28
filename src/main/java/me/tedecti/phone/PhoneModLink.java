@@ -38,6 +38,8 @@ class PhoneModLink implements PluginMessageListener {
 
         void click(Player player, String path, String input);
 
+        void chatKey(Player player, byte[] key, boolean replace);
+
         void photo(Player player, byte[] jpeg);
 
         void upload(Player player, ModProtocol.UploadBegin upload);
@@ -240,6 +242,7 @@ class PhoneModLink implements PluginMessageListener {
                 case ModProtocol.Photo photo when ModProtocol.isJpeg(photo.jpeg(), PHOTO_WIDTH, PHOTO_HEIGHT) -> taps.photo(player, photo.jpeg());
                 case ModProtocol.UploadBegin upload -> taps.upload(player, upload);
                 case ModProtocol.UploadCancel cancel -> taps.uploadCancel(player);
+                case ModProtocol.ChatKey own -> taps.chatKey(player, own.key(), own.replace());
                 case null, default -> { }
             }
         }

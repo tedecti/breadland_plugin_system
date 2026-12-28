@@ -66,6 +66,11 @@ final class ModScreens {
         return result;
     }
 
+    private static void key(DataOutputStream out, byte[] key) throws IOException {
+        out.writeBoolean(key != null);
+        if (key != null) out.write(key);
+    }
+
     static byte[] write(View view, PhonePage page) {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
@@ -140,6 +145,8 @@ final class ModScreens {
                             out.writeShort(Math.min(reaction.count(), 9999));
                             out.writeBoolean(reaction.mine());
                         }
+                        out.writeShort(line.secret() == null ? 0xFFFF : line.secret().length);
+                        if (line.secret() != null) out.write(line.secret());
                     }
                     text(out, chat.older());
                     out.writeBoolean(chat.header() != null);
@@ -148,6 +155,8 @@ final class ModScreens {
                         online(out, chat.header().online());
                         text(out, chat.header().call());
                         text(out, chat.header().video());
+                        key(out, chat.header().own());
+                        key(out, chat.header().key());
                     }
                     text(out, chat.react());
                     text(out, chat.question());
