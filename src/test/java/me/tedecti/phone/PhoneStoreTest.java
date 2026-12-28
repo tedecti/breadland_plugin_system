@@ -220,6 +220,18 @@ class PhoneStoreTest {
     }
 
     @Test
+    void tracksAreRenamedByTheirOwners() throws Exception {
+        // One packet of two bytes
+        byte[] data = {0, 2, 7, 7};
+        long id = db.music().add(ANN, "track01", MusicTrack.read(data), data, 0);
+        db.music().rename(ANN, id, "Сансара");
+        assertEquals("Сансара", db.music().getTrack(ANN, id).title());
+        db.music().rename(BOB, id, "stolen");
+        assertEquals("Сансара", db.music().getTracks(ANN).getFirst().title());
+        assertEquals(1, db.music().load(id).packets());
+    }
+
+    @Test
     void notesAndGames() throws SQLException {
         long note = db.notes().add(ANN, 2);
         db.notes().save(ANN, note, "one\ntwo");

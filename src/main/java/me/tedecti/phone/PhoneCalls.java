@@ -275,7 +275,7 @@ class PhoneCalls implements PhoneModLink.Calls {
         phones.ring(player, call.seconds);
         // Rings every second, so the card stays until the answer
         if (!INCOMING.equals(phones.getScreen(player))) {
-            mod().notify(player, call.chat != 0 ? null : other(call, player), 2, from, (call.withVideo ? "Видеозвонок" : "Звонит вам") + " · откройте телефон");
+            mod().notify(player, call.chat != 0 ? null : other(call, player), 2, from, (call.withVideo ? "Видеозвонок" : "Звонит вам") + " · откройте телефон", INCOMING);
         }
         // Whoever is using the phone is not interrupted
         if (!phones.isOpen(player)) phones.light(player, INCOMING);
@@ -298,9 +298,10 @@ class PhoneCalls implements PhoneModLink.Calls {
         switch (action) {
             case "accept" -> accept(player);
             case "decline", "hangup" -> {
-                boolean wasOpen = phones.isOpen(player);
+                // A call can be declined over another app, which stays open then
+                String open = phones.getScreen(player);
                 leave(player);
-                if (wasOpen) phones.show(player, PhoneManager.HOME);
+                if (open != null && handles(open)) phones.show(player, PhoneManager.HOME);
             }
             case "callcamera" -> {
                 if (member == null || !hasCamera(player)) return true;

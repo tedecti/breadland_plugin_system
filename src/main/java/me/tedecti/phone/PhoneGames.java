@@ -249,7 +249,7 @@ class PhoneGames {
             phones.show(player, CHESS + "/" + answer.game());
             Player friend = plugin.getServer().getPlayer(other);
             // Strangers do not disturb: their games are only seen in the list
-            if (friend != null && answer.known() && phones.canNotify(friend)) phones.notifyMessage(friend, self, name, "Зовёт сыграть в шахматы");
+            if (friend != null && answer.known() && phones.canNotify(friend)) phones.notifyMessage(friend, self, name, "Зовёт сыграть в шахматы", CHESS + "/" + answer.game());
         });
     }
 
@@ -280,7 +280,7 @@ class PhoneGames {
             Player friend = other == null ? null : plugin.getServer().getPlayer(other);
             if (friend != null && !isWatching(friend, id) && phones.canNotify(friend)) {
                 boolean over = game.state() == State.WHITE || game.state() == State.BLACK || game.state() == State.DRAW;
-                phones.notifyMessage(friend, self, "Шахматы: " + name, over ? status(game, other) : news);
+                phones.notifyMessage(friend, self, "Шахматы: " + name, over ? status(game, other) : news, CHESS + "/" + id);
             }
             letBotMove(id);
         });

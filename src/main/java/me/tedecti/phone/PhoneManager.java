@@ -364,10 +364,10 @@ public class PhoneManager implements PhoneModLink.Taps {
         return mod.isReady(player) && item.isCarrying(player) && !settings.isQuiet(player);
     }
 
-    /** @param head who has written, null for a group */
-    public void notifyMessage(Player player, UUID head, String from, String text) {
+    /** @param head who has written, null for a group. @param screen what it is about: the mod keeps the card and opens this by a tap */
+    public void notifyMessage(Player player, UUID head, String from, String text, String screen) {
         sounds.play(player, settings.getSound(player), 0);
-        mod.notify(player, head, NOTIFICATION_SECONDS, from, text);
+        mod.notify(player, head, NOTIFICATION_SECONDS, from, text, screen);
     }
 
     /** The ringtone the player has chosen. @param second since the call began */
@@ -423,7 +423,7 @@ public class PhoneManager implements PhoneModLink.Taps {
                 show(player, session.screen);
             }
             default -> {
-                if (!calls.click(player, path) && !music.click(player, path) && !reports.click(player, path, input) && !notes.click(player, path, input) && !games.click(player, path) && !social.click(player, path, input)
+                if (!calls.click(player, path) && !music.click(player, path, input) && !reports.click(player, path, input) && !notes.click(player, path, input) && !games.click(player, path) && !social.click(player, path, input)
                     && (PhoneSocial.handles(path) || PhoneMusic.handles(path) || PhoneClips.NEW.equals(path) || PhoneReports.handles(path)
                         || PhoneNotes.handles(path) || PhoneGames.handles(path))) show(player, path);
             }

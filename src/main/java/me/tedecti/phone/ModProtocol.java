@@ -113,12 +113,15 @@ final class ModProtocol {
      *
      * @param head    whose face to show, null for a group
      * @param seconds how long to show it, 0 to take it away
+     * @param screen  what a tap on it opens, null for nothing. It is at the end and may be missing, so mods that do not know it are fine
      */
-    static byte[] notify(UUID head, int seconds, String title, String text) {
-        byte[] first = text(title), second = text(text);
-        return ByteBuffer.allocate(20 + first.length + second.length).put(NOTIFY)
+    static byte[] notify(UUID head, int seconds, String title, String text, String screen) {
+        byte[] first = text(title), second = text(text), path = screen == null ? new byte[0] : screen.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer out = ByteBuffer.allocate(20 + first.length + second.length + (screen == null ? 0 : 2 + path.length)).put(NOTIFY)
             .putLong(head == null ? 0 : head.getMostSignificantBits()).putLong(head == null ? 0 : head.getLeastSignificantBits())
-            .put((byte) seconds).put((byte) first.length).put(first).put((byte) second.length).put(second).array();
+            .put((byte) seconds).put((byte) first.length).put(first).put((byte) second.length).put(second);
+        if (screen != null) out.putShort((short) path.length).put(path);
+        return out.array();
     }
 
     /** A part of a video. @param size of the whole file */

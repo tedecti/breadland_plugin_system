@@ -271,7 +271,7 @@ class PhoneUno {
             phones.show(player, APP, Notice.of("Приглашение отправлено"));
             Player friend = plugin.getServer().getPlayer(other);
             // Strangers do not disturb: the table is only seen in the app
-            if (first && friend != null && answer.known() && phones.canNotify(friend)) phones.notifyMessage(friend, self, player.getName(), "Зовёт за стол: Игры → Уно");
+            if (first && friend != null && answer.known() && phones.canNotify(friend)) phones.notifyMessage(friend, self, player.getName(), "Зовёт за стол: Игры → Уно", APP);
         });
     }
 
@@ -302,7 +302,7 @@ class PhoneUno {
         if (!table.isPlaying()) return;
         UUID id = table.seats.get(table.game.turn()).id();
         Player player = id == null ? null : plugin.getServer().getPlayer(id);
-        if (player != null && !APP.equals(phones.getScreen(player)) && phones.canNotify(player)) phones.notifyMessage(player, null, "Уно", "Ваш ход");
+        if (player != null && !APP.equals(phones.getScreen(player)) && phones.canNotify(player)) phones.notifyMessage(player, null, "Уно", "Ваш ход", APP);
     }
 
     private void refresh(Table table) {

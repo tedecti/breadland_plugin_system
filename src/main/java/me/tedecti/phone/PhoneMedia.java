@@ -401,7 +401,7 @@ class PhoneMedia {
         social.act(player, db -> db.media().addComment(self, post, text), found -> {
             phones.show(player, found == null ? BLOG : "comments/" + post);
             Player author = found == null || found.author().equals(self) ? null : player.getServer().getPlayer(found.author());
-            if (author != null && phones.canNotify(author)) phones.notifyMessage(author, self, name + (found.clip() != null ? " (видео)" : " (блог)"), text);
+            if (author != null && phones.canNotify(author)) phones.notifyMessage(author, self, name + (found.clip() != null ? " (видео)" : " (блог)"), text, "comments/" + post);
         });
     }
 

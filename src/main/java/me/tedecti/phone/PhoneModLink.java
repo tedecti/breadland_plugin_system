@@ -135,9 +135,9 @@ class PhoneModLink implements PluginMessageListener {
         if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.screenOff());
     }
 
-    /** A card over the game. @param seconds 0 to take it away */
-    void notify(Player player, java.util.UUID head, int seconds, String title, String text) {
-        if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.notify(head, seconds, title, text));
+    /** A card over the game. @param seconds 0 to take it away. @param screen what it leads to, null if it is not worth keeping */
+    void notify(Player player, java.util.UUID head, int seconds, String title, String text, String screen) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.notify(head, seconds, title, text, screen));
     }
 
     void sendClip(Player player, long id, int size, int from, byte[] part) {

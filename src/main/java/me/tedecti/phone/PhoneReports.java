@@ -404,7 +404,7 @@ class PhoneReports {
             if (phones.isOpen(player)) phones.show(player, APP, Notice.of("Жалоба №" + id + " отправлена"));
             for (Player admin : plugin.getServer().getOnlinePlayers()) {
                 if (admin.equals(player) || !isAdmin(admin)) continue;
-                if (phones.canNotify(admin)) phones.notifyMessage(admin, self, "Новая жалоба №" + id, draft.category() + " · от " + name);
+                if (phones.canNotify(admin)) phones.notifyMessage(admin, self, "Новая жалоба №" + id, draft.category() + " · от " + name, "report/view/" + id);
                 refresh(admin);
             }
         });
@@ -428,7 +428,7 @@ class PhoneReports {
             if (phones.isOpen(player)) phones.show(player, "report/view/" + id, Notice.of(status != null ? "Статус изменён" : "Ответ сохранён"));
             Player author = plugin.getServer().getPlayer(before.author());
             if (author == null || author.equals(player) || status == before.status() || reply != null && (reply.isEmpty() || reply.equals(before.reply()))) return;
-            if (phones.canNotify(author)) phones.notifyMessage(author, self, "Жалоба №" + id, status != null ? status.title : "Ответ: " + reply);
+            if (phones.canNotify(author)) phones.notifyMessage(author, self, "Жалоба №" + id, status != null ? status.title : "Ответ: " + reply, "report/view/" + id);
             refresh(author);
         });
     }

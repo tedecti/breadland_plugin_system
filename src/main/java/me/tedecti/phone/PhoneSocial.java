@@ -638,8 +638,8 @@ public class PhoneSocial {
             if (reading || PhoneManager.LOCK.equals(screen) || PhoneManager.HOME.equals(screen) || CHATS.equals(screen) || "requests".equals(screen)) phones.showAgain(player);
             // A stranger is heard once
             if (reading || !phones.canNotify(player)) return;
-            if (!request) phones.notifyMessage(player, sender, from, text);
-            else if (sent.first()) phones.notifyMessage(player, sender, from, "Хочет написать вам: Чаты → Запросы");
+            if (!request) phones.notifyMessage(player, sender, from, text, "chat/" + sent.chat().id());
+            else if (sent.first()) phones.notifyMessage(player, sender, from, "Хочет написать вам: Чаты → Запросы", "requests");
         });
     }
 

@@ -3,6 +3,7 @@ package me.tedecti.phone;
 import me.tedecti.BreadlandPlugin;
 import me.tedecti.phone.PhoneMusicStore.Track;
 import me.tedecti.phone.PhonePage.Button;
+import me.tedecti.phone.PhonePage.InputPage;
 import me.tedecti.phone.PhonePage.ListPage;
 import me.tedecti.phone.PhonePage.MusicPage;
 import me.tedecti.phone.PhonePage.Song;
@@ -37,8 +38,9 @@ import java.util.logging.Level;
  * B.Music: tracks the players add themselves, played from them like from a loudspeaker. Only for those whose role is high
  * enough, see roles.yml.
  *
- * <p>Screens: app/music, music/add, music/deleting/&lt;track&gt;. Buttons: music/play/&lt;track&gt;, music/pause, music/next,
- * music/previous, music/erase/&lt;track&gt;.</p>
+ * <p>Screens: app/music, music/add, music/deleting/&lt;track&gt;, music/renaming/&lt;track&gt;. Buttons: music/play/&lt;track&gt;,
+ * music/pause, music/next, music/previous, music/seek/&lt;track&gt;/&lt;millis&gt;, music/erase/&lt;track&gt;, music/rename/&lt;track&gt; with
+ * the new name.</p>
  *
  * <p>Everything is in the main thread, except for the packets of music and the conversion of new files.</p>
  */
@@ -53,7 +55,7 @@ class PhoneMusic {
 
     /** What is played from one player. */
     private static final class Playing {
-        final Track track;
+        volatile Track track;
         final MusicTrack sound;
         final MusicSpeaker.Source source;
         volatile int position;
@@ -63,6 +65,16 @@ class PhoneMusic {
             this.track = track;
             this.sound = sound;
             this.source = source;
+        }
+
+        /** The thread of music moves the position too: without the lock its step could undo this one. */
+        synchronized void seek(int packet) {
+            position = Math.clamp(packet, 0, sound.packets() - 1);
+        }
+
+        /** @return the next packet, null at the end */
+        synchronized byte[] next() {
+            return position < sound.packets() ? sound.packet(position++) : null;
         }
     }
 
@@ -180,7 +192,7 @@ class PhoneMusic {
     // --- Screens ---
 
     static boolean handles(String screen) {
-        return screen.equals(APP) || screen.equals(ADD) || screen.startsWith("music/deleting/");
+        return screen.equals(APP) || screen.equals(ADD) || screen.startsWith("music/deleting/") || screen.startsWith("music/renaming/");
     }
 
     void open(Player player, String screen, Notice notice, java.util.function.BooleanSupplier isWanted, Consumer<PhonePage> onReady) {
@@ -213,6 +225,12 @@ class PhoneMusic {
                     List.of(new Button("Удалить", "music/erase/" + id, true), new Button("Отмена", APP, false)), null, null);
             }
         }
+        if (screen.startsWith("music/renaming/")) {
+            int id = PhoneSocial.number(screen.split("/"), 2);
+            for (Track track : library.tracks) {
+                if (track.id() == id) return new InputPage("Название", notice.text(), "Название трека", MAX_TITLE, track.title(), "Сохранить", "music/rename/" + id, APP);
+            }
+        }
         List<Song> songs = new ArrayList<>();
         for (Track track : library.tracks) {
             songs.add(new Song(track.id(), track.title(), track.seconds(), "music/play/" + track.id(), "music/deleting/" + track.id()));
@@ -223,7 +241,7 @@ class PhoneMusic {
     // --- Buttons ---
 
     /** @return false if it is not something this class does */
-    boolean click(Player player, String path) {
+    boolean click(Player player, String path, String input) {
         if (!path.startsWith("music/") || handles(path)) return false;
         if (refusal(player) != null) {
             phones.show(player, APP);
@@ -239,12 +257,20 @@ class PhoneMusic {
                 Playing now = playing.get(player.getUniqueId());
                 // As everywhere: first to the beginning of this one
                 if (now != null && now.position * MusicSpeaker.FRAME_MILLIS > 3000) {
-                    now.position = 0;
+                    now.seek(0);
                     tell(player);
                 } else {
                     skip(player, -1);
                 }
             }
+            case "seek" -> {
+                Playing now = playing.get(player.getUniqueId());
+                // Another track may have begun while the player was choosing the place
+                if (now == null || now.track.id() != id) return true;
+                now.seek(PhoneSocial.number(parts, 3) / MusicSpeaker.FRAME_MILLIS);
+                tell(player);
+            }
+            case "rename" -> rename(player, id, PhoneSocial.clean(input, MAX_TITLE));
             case "erase" -> {
                 Playing now = playing.get(player.getUniqueId());
                 if (now != null && now.track.id() == id) stop(player);
@@ -256,6 +282,24 @@ class PhoneMusic {
             default -> { }
         }
         return true;
+    }
+
+    private void rename(Player player, long id, String title) {
+        if (title.isEmpty()) {
+            phones.show(player, "music/renaming/" + id, Notice.of("Введите название"));
+            return;
+        }
+        UUID self = player.getUniqueId();
+        social.act(player, db -> {
+            db.music().rename(self, id, title);
+            return true;
+        }, done -> {
+            phones.show(player, APP);
+            Playing now = playing.get(self);
+            if (now == null || now.track.id() != id) return;
+            now.track = new Track(id, title, now.track.seconds());
+            tell(player);
+        });
     }
 
     private void play(Player player, long id) {
@@ -401,10 +445,9 @@ class PhoneMusic {
         playing.forEach((id, now) -> {
             if (now.paused) return;
             try {
-                int position = now.position;
-                if (position < now.sound.packets()) {
-                    now.source.send(now.sound.packet(position));
-                    now.position = position + 1;
+                byte[] packet = now.next();
+                if (packet != null) {
+                    now.source.send(packet);
                     return;
                 }
                 now.paused = true;

@@ -63,6 +63,10 @@ class PhoneMusicStore {
         }
     }
 
+    void rename(UUID owner, long id, String title) throws SQLException {
+        store.update("UPDATE tracks SET title = ? WHERE owner = ? AND id = ?", title, owner, id);
+    }
+
     void delete(UUID owner, long id) throws SQLException {
         if (store.update("DELETE FROM tracks WHERE owner = ? AND id = ?", owner, id) == 0) return;
         try {
