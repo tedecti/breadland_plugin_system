@@ -8,13 +8,15 @@ import java.util.function.BiConsumer;
 /**
  * A video of the video app in one file: "BCLP", four bytes with the length of the sound, the sound (Ogg Vorbis, may be
  * empty) and the picture (MP4 with one H.264 track and nothing else). The server never unpacks it, only looks through the
- * headers: what it lets in goes to the games of other players.
+ * headers, see also {@link Mp4Check}: what it lets in goes to the games of other players.
  */
 final class ClipFile {
     private static final int MAGIC = 0x42434C50, HEADER = 8;
     /** Of the H.264 profiles the mod draws only this one without mistakes. */
     private static final int BASELINE = 66;
     private static final int MAX_FPS = 31, MAX_REFERENCES = 4;
+    /** Media, its information, its tables. */
+    private static final int MAX_DEPTH = 3;
 
     /** @param text for the player */
     static final class BadClip extends Exception {
@@ -83,7 +85,7 @@ final class ClipFile {
                 if (type.equals("moov")) boxes(body, (inner, box) -> {
                     if (!inner.equals("trak")) return;
                     track.tracks++;
-                    trak(box, track);
+                    trak(box, track, 0);
                 });
             });
         } catch (Refusal e) {
@@ -98,6 +100,11 @@ final class ClipFile {
         if (track.seconds <= 0 || track.seconds > maxSeconds + 0.5) throw new BadClip("Видео длиннее " + maxSeconds + " сек");
         if (track.samples < 1 || track.samples / track.seconds > MAX_FPS) throw new BadClip("Больше 30 кадров в секунду");
         if (track.bytes > mp4.limit()) throw new BadClip("Файл повреждён");
+        try {
+            Mp4Check.check(mp4);
+        } catch (BufferUnderflowException | IndexOutOfBoundsException | IllegalArgumentException e) {
+            throw new BadClip("Файл повреждён или собран необычно, пересохраните его через ffmpeg");
+        }
         return new Info((int) Math.round(track.seconds * 1000), track.width, track.height);
     }
 
@@ -120,10 +127,12 @@ final class ClipFile {
         }
     }
 
-    private static void trak(ByteBuffer in, Track track) {
+    /** @param depth a file may put a part into itself again and again */
+    private static void trak(ByteBuffer in, Track track, int depth) {
+        if (depth > MAX_DEPTH) throw new IllegalArgumentException("depth");
         boxes(in, (type, body) -> {
             switch (type) {
-                case "mdia", "minf", "stbl" -> trak(body, track);
+                case "mdia", "minf", "stbl" -> trak(body, track, depth + 1);
                 case "mdhd" -> {
                     boolean wide = body.get(0) == 1;
                     long scale = body.getInt(wide ? 20 : 12) & 0xFFFFFFFFL;
