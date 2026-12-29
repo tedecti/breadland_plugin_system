@@ -225,6 +225,7 @@ final class ModScreens {
                         text(out, song.play());
                         text(out, song.delete());
                     }
+                    out.writeByte(music.volume());
                 }
                 case DocumentPage document -> {
                     out.writeByte(14);

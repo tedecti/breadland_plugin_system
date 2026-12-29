@@ -18,6 +18,15 @@ final class PhoneActivity {
 
     private PhoneActivity() {}
 
+    /**
+     * Whether others may see the screen itself, and not only which app it is. Never a chat, nor what has pieces of chats in it: the
+     * locked phone with its notifications, complaints, and the lists of chats to send something to. The mod checks the same.
+     */
+    static boolean isShown(String screen) {
+        String name = screen.split("/")[0], activity = of(screen);
+        return !activity.equals("messages") && !activity.equals(OTHER) && !name.equals(PhoneManager.LOCK) && !name.startsWith("share");
+    }
+
     /** @param screen the path of an open screen */
     static String of(String screen) {
         String[] path = screen.split("/");

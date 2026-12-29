@@ -176,8 +176,9 @@ public sealed interface PhonePage {
      *
      * @param refusal why the app does not work for this player; null if it does
      * @param plus    where the "+" in the corner leads
+     * @param volume  how loud the music of the player is for everyone, in percent
      */
-    record MusicPage(String refusal, String plus, String note, List<Song> songs) implements PhonePage {}
+    record MusicPage(String refusal, String plus, String note, List<Song> songs, int volume) implements PhonePage {}
 
     /** Choosing a file for B.Music: the mod shows the files of the player. @param left how many more can be added today */
     record UploadPage(String title, String back, String note, int left, int maxBytes, int maxSeconds) implements PhonePage {}

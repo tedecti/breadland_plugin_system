@@ -169,6 +169,10 @@ public class PhoneManager implements PhoneModLink.Taps {
         return stats;
     }
 
+    PhoneSettings getSettings() {
+        return settings;
+    }
+
     PhoneTime getTime() {
         return time;
     }
@@ -230,6 +234,12 @@ public class PhoneManager implements PhoneModLink.Taps {
         String call = calls.activity(player);
         if (session == null) return call;
         return call != null && PhoneCalls.handles(session.screen) ? call : PhoneActivity.of(session.screen);
+    }
+
+    @Override
+    public boolean isShown(Player player) {
+        String screen = getScreen(player);
+        return screen != null && item.isHolding(player) && PhoneActivity.isShown(screen);
     }
 
     /** The mod has put the phone down by itself. */

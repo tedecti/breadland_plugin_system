@@ -11,6 +11,7 @@ import de.maxhenkel.voicechat.api.audiochannel.StaticAudioChannel;
 import de.maxhenkel.voicechat.api.events.EventRegistration;
 import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
 import de.maxhenkel.voicechat.api.events.VoicechatServerStartedEvent;
+import de.maxhenkel.voicechat.api.opus.OpusDecoder;
 import de.maxhenkel.voicechat.api.opus.OpusEncoder;
 import de.maxhenkel.voicechat.api.opus.OpusEncoderMode;
 import org.bukkit.Server;
@@ -104,6 +105,21 @@ public class VoiceChatBridge implements VoicechatPlugin, CallVoice, MusicSpeaker
         }
     }
 
+    private record Repacker(OpusDecoder decoder, OpusEncoder encoder) implements Quieter {
+        @Override
+        public byte[] apply(byte[] packet, float gain) {
+            short[] samples = decoder.decode(packet);
+            for (int i = 0; i < samples.length; i++) samples[i] = (short) Math.round(samples[i] * gain);
+            return encoder.encode(samples);
+        }
+
+        @Override
+        public void close() {
+            decoder.close();
+            encoder.close();
+        }
+    }
+
     @Override
     public boolean isReady() {
         return api != null;
@@ -114,6 +130,18 @@ public class VoiceChatBridge implements VoicechatPlugin, CallVoice, MusicSpeaker
         VoicechatServerApi server = api;
         OpusEncoder encoder = server == null ? null : server.createEncoder(OpusEncoderMode.AUDIO);
         return encoder == null ? null : new Packer(encoder);
+    }
+
+    @Override
+    public Quieter createQuieter() {
+        VoicechatServerApi server = api;
+        if (server == null) return null;
+        OpusEncoder encoder = server.createEncoder(OpusEncoderMode.AUDIO);
+        if (encoder == null) return null;
+        OpusDecoder decoder = server.createDecoder();
+        if (decoder != null) return new Repacker(decoder, encoder);
+        encoder.close();
+        return null;
     }
 
     @Override

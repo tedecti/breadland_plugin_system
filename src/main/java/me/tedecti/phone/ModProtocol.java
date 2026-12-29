@@ -12,14 +12,16 @@ import java.util.UUID;
  * byte with its length and UTF-8.
  */
 final class ModProtocol {
-    static final int VERSION = 11;
+    static final int VERSION = 12;
     static final String CONTROL = "breadland:phone";
     static final String VIDEO = "breadland:video";
     static final int MAX_JPEG = 30_000;
+    /** The screen of a phone as others see it. */
+    static final int SCREEN_WIDTH = 240, SCREEN_HEIGHT = 432;
 
     static final byte SCREEN = 0x04;
-    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, CLIP = 0x0A, FRAME = 0x10, ACK = 0x11;
-    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26, CLIP_WANT = 0x27, CHAT_KEY = 0x28;
+    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, CLIP = 0x0A, WATCH = 0x0B, FRAME = 0x10, ACK = 0x11, SCREEN_PICTURE = 0x12, SCREEN_ACK = 0x13;
+    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26, CLIP_WANT = 0x27, CHAT_KEY = 0x28, LOOK = 0x29;
 
     /** From the mod. */
     sealed interface Message {}
@@ -29,6 +31,14 @@ final class ModProtocol {
     record Frame(int call, int number, long capturedAt, byte[] jpeg) implements Message {}
 
     record Ack(int call, UUID sender, int number) implements Message {}
+
+    /** @param owner whose phone the player looks at, null for nobody */
+    record Look(UUID owner) implements Message {}
+
+    /** What is on the screen of the player. @param jpeg empty when others may not see it */
+    record ScreenPicture(int number, byte[] jpeg) implements Message {}
+
+    record ScreenAck(UUID owner, int number) implements Message {}
 
     record Open() implements Message {}
 
@@ -142,6 +152,24 @@ final class ModProtocol {
         return ByteBuffer.allocate(11).put(ACK).putInt(call).putInt(number).putShort((short) kbps).array();
     }
 
+    /** Somebody looks at the phone of this player, or nobody does any more. */
+    static byte[] watch(boolean on, int fps, int kbps) {
+        return ByteBuffer.allocate(5).put(WATCH).put((byte) (on ? 1 : 0)).put((byte) fps).putShort((short) kbps).array();
+    }
+
+    /** How long {@link #screenPicture} is without the picture itself. */
+    static final int SCREEN_HEADER = 21;
+
+    static byte[] screenPicture(UUID owner, ScreenPicture picture) {
+        return ByteBuffer.allocate(SCREEN_HEADER + picture.jpeg.length).put(SCREEN_PICTURE).putLong(owner.getMostSignificantBits()).putLong(owner.getLeastSignificantBits())
+            .putInt(picture.number).put(picture.jpeg).array();
+    }
+
+    /** @param kbps how much the viewers can take now, 0 if the picture was not taken */
+    static byte[] screenAck(int number, int kbps) {
+        return ByteBuffer.allocate(7).put(SCREEN_ACK).putInt(number).putShort((short) kbps).array();
+    }
+
     // --- From the mod: can be anything ---
 
     /** @return null if it is broken or unknown */
@@ -164,6 +192,18 @@ final class ModProtocol {
                     yield new Frame(call, number, capturedAt, jpeg);
                 }
                 case ACK -> new Ack(in.getInt(), new UUID(in.getLong(), in.getLong()), in.getInt());
+                case LOOK -> {
+                    UUID owner = new UUID(in.getLong(), in.getLong());
+                    yield new Look(owner.getMostSignificantBits() == 0 && owner.getLeastSignificantBits() == 0 ? null : owner);
+                }
+                case SCREEN_PICTURE -> {
+                    int number = in.getInt();
+                    if (in.remaining() > MAX_JPEG) yield null;
+                    byte[] jpeg = new byte[in.remaining()];
+                    in.get(jpeg);
+                    yield new ScreenPicture(number, jpeg);
+                }
+                case SCREEN_ACK -> new ScreenAck(new UUID(in.getLong(), in.getLong()), in.getInt());
                 case OPEN -> new Open();
                 case CLOSE -> new Close();
                 case CLICK -> new Click(longText(in), longText(in));

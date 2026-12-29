@@ -18,6 +18,15 @@ public interface MusicSpeaker {
         void close();
     }
 
+    /** Makes packets quieter: each is unpacked and packed again. Remembers what was before, so each track needs its own. One thread at a time. */
+    interface Quieter extends AutoCloseable {
+        /** @param gain from 0 (silence) to 1 (as it was) */
+        byte[] apply(byte[] packet, float gain);
+
+        @Override
+        void close();
+    }
+
     /** Sound that comes from one player. Packets can be sent from any thread. */
     interface Source {
         void send(byte[] packet);
@@ -38,6 +47,9 @@ public interface MusicSpeaker {
 
     /** @return null if the voice chat cannot do it. Any thread */
     Encoder createEncoder();
+
+    /** @return null if the voice chat cannot do it. Any thread */
+    Quieter createQuieter();
 
     /** @return null if the voice chat cannot do it */
     Source createSource(Player player, float distance);

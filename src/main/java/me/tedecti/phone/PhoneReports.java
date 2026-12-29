@@ -4,6 +4,7 @@ import me.tedecti.BreadlandPlugin;
 import me.tedecti.phone.PhonePage.Block;
 import me.tedecti.phone.PhonePage.DocumentPage;
 import me.tedecti.phone.PhonePage.InputPage;
+import me.tedecti.phone.PhonePage.SoonPage;
 import me.tedecti.phone.PhonePage.Thumbnail;
 import me.tedecti.phone.PhoneReportStore.Form;
 import me.tedecti.phone.PhoneReportStore.Report;
@@ -75,7 +76,8 @@ class PhoneReports {
     private final PhoneSocial social;
     /** Not sent yet. Kept when the player leaves, until the server stops. */
     private final Map<UUID, Form> drafts = new HashMap<>();
-    private boolean enabled;
+    /** The app is there, but only says that it will work later. Nothing is lost: what was sent before stays in the database. */
+    private boolean enabled, comingSoon;
     private int perDay, maxPhotos;
     private List<String> rules = List.of();
     private List<Category> categories = List.of(), statuses = List.of();
@@ -88,6 +90,7 @@ class PhoneReports {
 
     void load(FileConfiguration config) {
         enabled = config.getBoolean("reports.enabled");
+        comingSoon = config.getBoolean("reports.coming-soon");
         perDay = Math.max(1, config.getInt("reports.per-day"));
         maxPhotos = Math.clamp(config.getInt("reports.max-photos"), 0, 8);
         rules = List.copyOf(config.getStringList("reports.rules"));
@@ -116,6 +119,10 @@ class PhoneReports {
     void open(Player player, String screen, Notice notice, BooleanSupplier isWanted, Consumer<PhonePage> onReady) {
         if (!enabled) {
             onReady.accept(new DocumentPage("Жалобы", PhoneManager.HOME, null, List.of(Block.text("Приём жалоб выключен на этом сервере"))));
+            return;
+        }
+        if (comingSoon) {
+            onReady.accept(new SoonPage("reports", "Жалобы"));
             return;
         }
         UUID self = player.getUniqueId();
@@ -313,7 +320,7 @@ class PhoneReports {
     boolean click(Player player, String path, String input) {
         String[] parts = path.split("/");
         if (!parts[0].startsWith("report") || handles(path)) return false;
-        if (!enabled) return true;
+        if (!enabled || comingSoon) return true;
         UUID self = player.getUniqueId();
         Form draft = drafts.getOrDefault(self, Form.EMPTY);
         int id = PhoneSocial.number(parts, 1);

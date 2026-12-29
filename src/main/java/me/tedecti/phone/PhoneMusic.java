@@ -39,7 +39,7 @@ import java.util.logging.Level;
  * enough, see roles.yml.
  *
  * <p>Screens: app/music, music/add, music/deleting/&lt;track&gt;, music/renaming/&lt;track&gt;. Buttons: music/play/&lt;track&gt;,
- * music/pause, music/next, music/previous, music/seek/&lt;track&gt;/&lt;millis&gt;, music/erase/&lt;track&gt;, music/rename/&lt;track&gt; with
+ * music/pause, music/next, music/previous, music/seek/&lt;track&gt;/&lt;millis&gt;, music/volume/&lt;percent&gt;, music/erase/&lt;track&gt;, music/rename/&lt;track&gt; with
  * the new name.</p>
  *
  * <p>Everything is in the main thread, except for the packets of music and the conversion of new files.</p>
@@ -60,8 +60,14 @@ class PhoneMusic {
         final MusicSpeaker.Source source;
         volatile int position;
         volatile boolean paused;
+        /** From 0 to 1. */
+        volatile float gain;
+        /** Only for music that is not at its full loudness. */
+        private MusicSpeaker.Quieter quieter;
+        private boolean closed;
 
-        Playing(Track track, MusicTrack sound, MusicSpeaker.Source source) {
+        Playing(Track track, MusicTrack sound, MusicSpeaker.Source source, float gain) {
+            this.gain = gain;
             this.track = track;
             this.sound = sound;
             this.source = source;
@@ -75,6 +81,22 @@ class PhoneMusic {
         /** @return the next packet, null at the end */
         synchronized byte[] next() {
             return position < sound.packets() ? sound.packet(position++) : null;
+        }
+
+        /** In the thread of music. @return null if the music has just been stopped */
+        synchronized byte[] atVolume(byte[] packet, MusicSpeaker speaker) {
+            if (closed) return null;
+            float now = gain;
+            if (now >= 1) return packet;
+            if (quieter == null) quieter = speaker.createQuieter();
+            return quieter == null ? packet : quieter.apply(packet, now);
+        }
+
+        /** What unpacks the sound is outside of Java and does not go away by itself. */
+        synchronized void close() {
+            closed = true;
+            if (quieter != null) quieter.close();
+            quieter = null;
         }
     }
 
@@ -146,7 +168,10 @@ class PhoneMusic {
     void shutdown() {
         player.shutdownNow();
         converter.shutdownNow();
-        playing.values().forEach(now -> now.source.flush());
+        playing.values().forEach(now -> {
+            now.source.flush();
+            now.close();
+        });
         playing.clear();
         uploads.clear();
     }
@@ -198,18 +223,18 @@ class PhoneMusic {
     void open(Player player, String screen, Notice notice, java.util.function.BooleanSupplier isWanted, Consumer<PhonePage> onReady) {
         String refusal = refusal(player);
         if (refusal != null) {
-            onReady.accept(new MusicPage(refusal, null, "", List.of()));
+            onReady.accept(new MusicPage(refusal, null, "", List.of(), 100));
             return;
         }
         UUID id = player.getUniqueId();
         long today = phones.getTime().startOfDay();
         String warning = !notice.text().isEmpty() ? notice.text() : speaker.isConnected(id) ? "" : "Включите голосовой чат, чтобы слышать музыку";
         social.query(db -> new Library(db.music().getTracks(id), db.music().countUploads(id, today)), library -> {
-            if (player.isOnline() && isWanted.getAsBoolean()) onReady.accept(page(screen, library, notice, warning));
+            if (player.isOnline() && isWanted.getAsBoolean()) onReady.accept(page(screen, library, notice, warning, phones.getSettings().getMusicVolume(player)));
         });
     }
 
-    private PhonePage page(String screen, Library library, Notice notice, String warning) {
+    private PhonePage page(String screen, Library library, Notice notice, String warning, int volume) {
         if (screen.equals(ADD)) {
             int left = Math.max(0, uploadsPerDay - library.uploadedToday);
             if (library.tracks.size() >= maxTracks) {
@@ -235,7 +260,7 @@ class PhoneMusic {
         for (Track track : library.tracks) {
             songs.add(new Song(track.id(), track.title(), track.seconds(), "music/play/" + track.id(), "music/deleting/" + track.id()));
         }
-        return new MusicPage(null, ADD, warning, songs);
+        return new MusicPage(null, ADD, warning, songs, volume);
     }
 
     // --- Buttons ---
@@ -270,6 +295,13 @@ class PhoneMusic {
                 now.seek(PhoneSocial.number(parts, 3) / MusicSpeaker.FRAME_MILLIS);
                 tell(player);
             }
+            case "volume" -> {
+                // Without a number it is nothing, not silence
+                if (parts.length < 3) return true;
+                phones.getSettings().setMusicVolume(player, id);
+                Playing now = playing.get(player.getUniqueId());
+                if (now != null) now.gain = gain(player);
+            }
             case "rename" -> rename(player, id, PhoneSocial.clean(input, MAX_TITLE));
             case "erase" -> {
                 Playing now = playing.get(player.getUniqueId());
@@ -282,6 +314,15 @@ class PhoneMusic {
             default -> { }
         }
         return true;
+    }
+
+    /** The ear hears half of the loudness much later than at half of the wave: with a square the slider feels even. */
+    static float gain(int percent) {
+        return percent * percent / 10_000f;
+    }
+
+    private float gain(Player player) {
+        return gain(phones.getSettings().getMusicVolume(player));
     }
 
     private void rename(Player player, long id, String title) {
@@ -356,7 +397,8 @@ class PhoneMusic {
         MusicSpeaker.Source source = before != null ? before.source : speaker.createSource(player, distance);
         if (source == null) return;
         source.follow(player, hiddenFrom(player));
-        playing.put(player.getUniqueId(), new Playing(track, sound, source));
+        playing.put(player.getUniqueId(), new Playing(track, sound, source, gain(player)));
+        if (before != null) before.close();
         startSending();
         tell(player);
     }
@@ -392,7 +434,10 @@ class PhoneMusic {
     private boolean stop(UUID id) {
         wishes.remove(id);
         Playing now = playing.remove(id);
-        if (now != null) now.source.flush();
+        if (now != null) {
+            now.source.flush();
+            now.close();
+        }
         return now != null;
     }
 
@@ -447,7 +492,8 @@ class PhoneMusic {
             try {
                 byte[] packet = now.next();
                 if (packet != null) {
-                    now.source.send(packet);
+                    byte[] heard = now.atVolume(packet, speaker);
+                    if (heard != null) now.source.send(heard);
                     return;
                 }
                 now.paused = true;
@@ -459,6 +505,7 @@ class PhoneMusic {
             } catch (RuntimeException e) {
                 // One player must not leave the others without music
                 playing.remove(id, now);
+                now.close();
                 if (plugin.isEnabled()) plugin.getLogger().log(Level.WARNING, "Music has stopped", e);
             }
         });

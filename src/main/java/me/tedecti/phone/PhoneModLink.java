@@ -4,6 +4,7 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.messaging.PluginMessageListener;
+import org.bukkit.util.Vector;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -23,6 +24,8 @@ class PhoneModLink implements PluginMessageListener {
     /** Upright, like the picture on the screen of the camera. */
     static final int PHOTO_WIDTH = 288, PHOTO_HEIGHT = 384;
     private static final int MAX_TAPS = 30;
+    /** From how far one can look at a phone, in blocks, and how much aside of it, as a cosine. The mod is stricter: the road takes time. */
+    private static final double LOOK_DISTANCE = 8, LOOK_ASIDE = 0.6;
 
     /** What the calls decide. */
     interface Calls {
@@ -49,6 +52,9 @@ class PhoneModLink implements PluginMessageListener {
         void uploadCancel(Player player);
 
         void clipWant(Player player, long clip, int received);
+
+        /** @return whether others may see what is on the phone of this player now */
+        boolean isShown(Player player);
     }
 
     private static final class Client {
@@ -57,8 +63,7 @@ class PhoneModLink implements PluginMessageListener {
         ModProtocol.Call call;
         // As a sender
         int lastNumber;
-        double pictures, bytes;
-        long refilledAt;
+        final Limits video = new Limits(), screen = new Limits();
         final ModViewer viewer = new ModViewer();
         // Photos the mod has already; it keeps them until it leaves
         final Set<Long> images = new HashSet<>();
@@ -66,6 +71,25 @@ class PhoneModLink implements PluginMessageListener {
         long clip;
         double taps = MAX_TAPS;
         long tappedAt;
+    }
+
+    /** One and a half times more than was allowed, with a second in reserve: ticks and networks are uneven. */
+    private static final class Limits {
+        double pictures, bytes;
+        long refilledAt;
+
+        boolean take(int size, int fps, int kbps) {
+            long now = System.nanoTime();
+            double maxPictures = fps * 1.5, maxBytes = kbps * 1000 / 8.0 * 1.5;
+            double seconds = refilledAt == 0 ? 1 : (now - refilledAt) / 1e9;
+            refilledAt = now;
+            pictures = Math.min(maxPictures, pictures + maxPictures * seconds);
+            bytes = Math.min(maxBytes, bytes + maxBytes * seconds);
+            if (pictures < 1 || bytes < size) return false;
+            pictures--;
+            bytes -= size;
+            return true;
+        }
     }
 
     private final Plugin plugin;
@@ -77,6 +101,21 @@ class PhoneModLink implements PluginMessageListener {
     private final Set<UUID> waiting = new HashSet<>();
     private boolean enabled;
     private int width, height, fps, kbps;
+    private boolean screens;
+    private int screenFps, screenKbps, ticks;
+    private final ScreenWatch watch = new ScreenWatch(new ScreenWatch.Out() {
+        @Override
+        public void watch(UUID owner, boolean on) {
+            Player player = plugin().getServer().getPlayer(owner);
+            if (player != null) send(player, ModProtocol.VIDEO, ModProtocol.watch(on, screenFps, screenKbps));
+        }
+
+        @Override
+        public void show(UUID viewer, byte[] picture) {
+            Player player = plugin().getServer().getPlayer(viewer);
+            if (player != null) send(player, ModProtocol.VIDEO, picture);
+        }
+    });
 
     PhoneModLink(Plugin plugin, Calls calls, Taps taps, PhoneStats stats) {
         this.stats = stats;
@@ -96,6 +135,12 @@ class PhoneModLink implements PluginMessageListener {
         height = Math.clamp(config.getInt("mod.video-height"), 64, 512) / 16 * 16;
         fps = Math.clamp(config.getInt("mod.max-fps"), 1, 30);
         kbps = Math.clamp(config.getInt("mod.max-kbps"), 200, 4000);
+        screens = config.getBoolean("mod.screens");
+        screenFps = Math.clamp(config.getInt("mod.screen-fps"), 1, 20);
+        screenKbps = Math.clamp(config.getInt("mod.screen-kbps"), 200, 4000);
+        // Whoever still looks asks again in a second, and by the new rules
+        watch.clear();
+        watch.load(Math.clamp(config.getInt("mod.screen-viewers"), 1, 50), screenKbps);
         if (!enabled) plugin.getServer().getOnlinePlayers().forEach(this::endCall);
     }
 
@@ -106,7 +151,12 @@ class PhoneModLink implements PluginMessageListener {
         waiting.clear();
     }
 
+    private Plugin plugin() {
+        return plugin;
+    }
+
     void onQuit(Player player) {
+        watch.onQuit(player.getUniqueId());
         clients.remove(player.getUniqueId());
         waiting.remove(player.getUniqueId());
     }
@@ -191,6 +241,7 @@ class PhoneModLink implements PluginMessageListener {
 
     /** The client names its channels after it joins, and only then it can be answered. */
     void tick() {
+        if (++ticks % 20 == 0) watch.tick(System.currentTimeMillis());
         if (waiting.isEmpty()) return;
         for (Iterator<UUID> all = waiting.iterator(); all.hasNext(); ) {
             UUID id = all.next();
@@ -226,6 +277,10 @@ class PhoneModLink implements PluginMessageListener {
             onFrame(player, client, frame);
         } else if (message instanceof ModProtocol.Ack ack) {
             onAck(client, ack);
+        } else if (message instanceof ModProtocol.ScreenPicture picture) {
+            onPicture(player, client, picture);
+        } else if (message instanceof ModProtocol.ScreenAck ack) {
+            watch.answered(player.getUniqueId(), ack.owner(), ack.number(), System.currentTimeMillis());
         } else if (message instanceof ModProtocol.UploadPart part) {
             // Many in a row; only those that continue an allowed file are taken
             if (isReady(player)) taps.uploadPart(player, part);
@@ -236,6 +291,7 @@ class PhoneModLink implements PluginMessageListener {
             taps.clipWant(player, want.clip(), want.received());
         } else if (isReady(player) && !isTooFast(client)) {
             switch (message) {
+                case ModProtocol.Look look -> onLook(player, look.owner());
                 case ModProtocol.Open open -> taps.open(player);
                 case ModProtocol.Close close -> taps.close(player);
                 case ModProtocol.Click click when click.path() != null && click.path().length() <= 200 -> taps.click(player, click.path(), click.input());
@@ -260,7 +316,7 @@ class PhoneModLink implements PluginMessageListener {
     private void onFrame(Player sender, Client client, ModProtocol.Frame frame) {
         ModProtocol.Call call = client.call;
         if (call == null || call.id() != frame.call() || !call.send()) return;
-        if (frame.number() <= client.lastNumber || !isWithinLimits(client, frame.jpeg().length)) return;
+        if (frame.number() <= client.lastNumber || !client.video.take(frame.jpeg().length, fps, kbps)) return;
         if (!ModProtocol.isJpeg(frame.jpeg(), call.width(), call.height())) return;
         client.lastNumber = frame.number();
 
@@ -283,18 +339,36 @@ class PhoneModLink implements PluginMessageListener {
         if (client.call != null && client.call.id() == ack.call()) client.viewer.answered(ack.number(), System.currentTimeMillis());
     }
 
-    /** One and a half times more than was allowed, with a second in reserve: ticks and networks are uneven. */
-    private boolean isWithinLimits(Client client, int size) {
-        long now = System.nanoTime();
-        double maxPictures = fps * 1.5, maxBytes = kbps * 1000 / 8.0 * 1.5;
-        double seconds = client.refilledAt == 0 ? 1 : (now - client.refilledAt) / 1e9;
-        client.refilledAt = now;
-        client.pictures = Math.min(maxPictures, client.pictures + maxPictures * seconds);
-        client.bytes = Math.min(maxBytes, client.bytes + maxBytes * seconds);
-        if (client.pictures < 1 || client.bytes < size) return false;
-        client.pictures--;
-        client.bytes -= size;
-        return true;
+    // --- The screens of others ---
+
+    private void onLook(Player viewer, UUID id) {
+        Player owner = id == null ? null : plugin.getServer().getPlayer(id);
+        if (id == null) watch.look(viewer.getUniqueId(), null, System.currentTimeMillis());
+        // Whoever may not look any more is forgotten a little later
+        else if (owner != null && screens && isReady(owner) && canLook(viewer, owner) && taps.isShown(owner)) watch.look(viewer.getUniqueId(), id, System.currentTimeMillis());
+    }
+
+    private static boolean canLook(Player viewer, Player owner) {
+        if (viewer == owner || viewer.getWorld() != owner.getWorld() || !viewer.canSee(owner)) return false;
+        Vector way = owner.getEyeLocation().toVector().subtract(viewer.getEyeLocation().toVector());
+        double distance = way.length();
+        // Side by side the phone is not where the face is
+        return (distance < 2 || distance <= LOOK_DISTANCE && way.dot(viewer.getEyeLocation().getDirection()) / distance >= LOOK_ASIDE) && viewer.hasLineOfSight(owner);
+    }
+
+    private void onPicture(Player owner, Client client, ModProtocol.ScreenPicture picture) {
+        UUID id = owner.getUniqueId();
+        if (!watch.isNew(id, picture.number())) return;
+        // Zero tells the mod that this one was not taken: it sends another a little later, even if nothing changes on the screen
+        int kbps = 0;
+        // An empty one takes the picture away: that is always allowed, but once
+        boolean empty = picture.jpeg().length == 0;
+        boolean fits = empty ? !watch.isEmpty(id) : client.screen.take(picture.jpeg().length, screenFps, screenKbps) && taps.isShown(owner)
+            && ModProtocol.isJpeg(picture.jpeg(), ModProtocol.SCREEN_WIDTH, ModProtocol.SCREEN_HEIGHT);
+        if (fits) {
+            kbps = watch.picture(id, picture.number(), ModProtocol.screenPicture(id, picture), System.currentTimeMillis());
+        }
+        send(owner, ModProtocol.VIDEO, ModProtocol.screenAck(picture.number(), kbps));
     }
 
     private void send(Player player, String channel, byte[] message) {

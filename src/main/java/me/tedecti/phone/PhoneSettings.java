@@ -18,6 +18,7 @@ public class PhoneSettings {
     private final NamespacedKey quietKey;
     private final NamespacedKey ringtoneKey;
     private final NamespacedKey soundKey;
+    private final NamespacedKey musicVolumeKey;
 
     public PhoneSettings(Plugin plugin) {
         this.wallpaperKey = new NamespacedKey(plugin, "phone_wallpaper");
@@ -25,6 +26,7 @@ public class PhoneSettings {
         this.quietKey = new NamespacedKey(plugin, "phone_quiet");
         this.ringtoneKey = new NamespacedKey(plugin, "phone_ringtone");
         this.soundKey = new NamespacedKey(plugin, "phone_sound");
+        this.musicVolumeKey = new NamespacedKey(plugin, "phone_music_volume");
     }
 
     public String getWallpaper(Player player) {
@@ -58,6 +60,15 @@ public class PhoneSettings {
 
     public boolean setSound(Player player, String id) {
         return set(player, soundKey, PhoneSounds.SOUNDS, id);
+    }
+
+    /** How loud B.Music plays from this player for everyone, in percent. */
+    public int getMusicVolume(Player player) {
+        return Math.clamp(player.getPersistentDataContainer().getOrDefault(musicVolumeKey, PersistentDataType.INTEGER, 100), 0, 100);
+    }
+
+    public void setMusicVolume(Player player, int percent) {
+        player.getPersistentDataContainer().set(musicVolumeKey, PersistentDataType.INTEGER, Math.clamp(percent, 0, 100));
     }
 
     /** "Do not disturb": messages come without a sound and a notification. */
