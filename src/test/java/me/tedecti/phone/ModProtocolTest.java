@@ -22,6 +22,17 @@ class ModProtocolTest {
         assertEquals(3, ((ModProtocol.ScreenPicture) ModProtocol.read(HexFormat.of().parseHex("12" + "00000003"))).number());
     }
 
+    /** The same bytes are read in the tests of the mod. */
+    @Test
+    void voicesAndTyping() {
+        java.util.HexFormat hex = java.util.HexFormat.of();
+        assertEquals("0c0000000000000005" + "00000009" + "00000002" + "0a0b", hex.formatHex(ModProtocol.voice(5, 9, 2, new byte[]{10, 11})));
+        assertEquals("0d0000000000000007" + "00000000000000010000000000000002" + "02" + "03426f62", hex.formatHex(ModProtocol.typing(7, new java.util.UUID(1, 2), "Bob", 2)));
+        assertEquals(new ModProtocol.VoiceWant(5, 2), ModProtocol.read(hex.parseHex("2a000000000000000500000002")));
+        assertEquals(new ModProtocol.Types(1, 7), ModProtocol.read(hex.parseHex("2b010000000000000007")));
+        assertEquals(null, ModProtocol.read(hex.parseHex("2b030000000000000007")));
+    }
+
     @Test
     void notifications() {
         String card = "09" + "0000000000000001" + "0000000000000002" + "05" + "03426f62" + "026869";

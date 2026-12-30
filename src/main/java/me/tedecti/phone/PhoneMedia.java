@@ -302,7 +302,7 @@ class PhoneMedia {
                 each.likes() == 0 ? List.of() : List.of(new PhonePage.Reaction(0, each.likes(), each.liked())), null));
         }
         return new ChatPage("Комментарии", "post/" + id, null, "comment/" + id, "Комментарий", maxCommentLength, null, true,
-            lines, PhoneSocial.older("comments/" + id, pages, hasMore), null, "likecomment/" + id + "/", null, List.of());
+            lines, PhoneSocial.older("comments/" + id, pages, hasMore), null, "likecomment/" + id + "/", null, List.of(), 0);
     }
 
     // --- Buttons ---

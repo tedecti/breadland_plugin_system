@@ -12,7 +12,9 @@ import java.util.Base64;
  */
 final class PhoneSecrets {
     static final int KEY = 32;
-    private static final int LEAST = 1 + 2 * KEY + 12 + 16;
+    /** What is there besides the text or the voice. */
+    static final int AROUND = 1 + 2 * KEY + 12 + 16;
+    private static final int LEAST = AROUND;
     /** A screen has up to 300 messages, and all of it must fit into a megabyte. */
     static final int MOST = LEAST + 2100;
 
@@ -27,6 +29,11 @@ final class PhoneSecrets {
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    /** Whether a file from the mod looks like something locked. */
+    static boolean isLocked(byte[] file) {
+        return file.length > LEAST && file[0] == 1;
     }
 
     /** Whether it is locked with the present keys of both: otherwise nobody could open it. */

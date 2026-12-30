@@ -12,7 +12,7 @@ import java.util.UUID;
  * byte with its length and UTF-8.
  */
 final class ModProtocol {
-    static final int VERSION = 12;
+    static final int VERSION = 13;
     static final String CONTROL = "breadland:phone";
     static final String VIDEO = "breadland:video";
     static final int MAX_JPEG = 30_000;
@@ -20,8 +20,8 @@ final class ModProtocol {
     static final int SCREEN_WIDTH = 240, SCREEN_HEIGHT = 432;
 
     static final byte SCREEN = 0x04;
-    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, CLIP = 0x0A, WATCH = 0x0B, FRAME = 0x10, ACK = 0x11, SCREEN_PICTURE = 0x12, SCREEN_ACK = 0x13;
-    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26, CLIP_WANT = 0x27, CHAT_KEY = 0x28, LOOK = 0x29;
+    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, CLIP = 0x0A, WATCH = 0x0B, VOICE = 0x0C, TYPING = 0x0D, FRAME = 0x10, ACK = 0x11, SCREEN_PICTURE = 0x12, SCREEN_ACK = 0x13;
+    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26, CLIP_WANT = 0x27, CHAT_KEY = 0x28, LOOK = 0x29, VOICE_WANT = 0x2A, TYPES = 0x2B;
 
     /** From the mod. */
     sealed interface Message {}
@@ -50,9 +50,9 @@ final class ModProtocol {
     record Photo(byte[] jpeg) implements Message {}
 
     /** What a file is for. */
-    static final int MUSIC_FILE = 0, CLIP_FILE = 1;
+    static final int MUSIC_FILE = 0, CLIP_FILE = 1, VOICE_FILE = 2;
 
-    /** @param id made up by the mod, the same in all messages about this file. @param name of the track, or the text under the video */
+    /** @param id made up by the mod, the same in all messages about this file. @param name of the track, the text under the video, or the number of the chat for a voice message */
     record UploadBegin(int kind, int id, int size, String name) implements Message {}
 
     record UploadPart(int id, int from, byte[] part) implements Message {}
@@ -61,6 +61,15 @@ final class ModProtocol {
 
     /** @param clip 0 to stop. @param received how much of the file the mod has: both the answer to a part and the place to begin from */
     record ClipWant(long clip, int received) implements Message {}
+
+    /** The same for a voice message. */
+    record VoiceWant(long voice, int received) implements Message {}
+
+    /** What somebody does in a chat now: nothing any more, types, or records a voice message. */
+    static final int TYPES_NOTHING = 0, TYPES_TEXT = 1, TYPES_VOICE = 2;
+
+    /** Repeated every few seconds while it goes on. */
+    record Types(int what, long chat) implements Message {}
 
     /** The open key of the player for chats, see PhoneSecrets. @param replace in place of the one there is; otherwise only if there is none */
     record ChatKey(boolean replace, byte[] key) implements Message {}
@@ -140,6 +149,18 @@ final class ModProtocol {
     /** A part of a video. @param size of the whole file */
     static byte[] clip(long id, int size, int from, byte[] part) {
         return ByteBuffer.allocate(17 + part.length).put(CLIP).putLong(id).putInt(size).putInt(from).put(part).array();
+    }
+
+    /** A part of a voice message. @param size of the whole file */
+    static byte[] voice(long id, int size, int from, byte[] part) {
+        return ByteBuffer.allocate(17 + part.length).put(VOICE).putLong(id).putInt(size).putInt(from).put(part).array();
+    }
+
+    /** Somebody types in a chat. The mod forgets it by itself if it is not repeated. */
+    static byte[] typing(long chat, UUID who, String name, int what) {
+        byte[] text = text(name);
+        return ByteBuffer.allocate(27 + text.length).put(TYPING).putLong(chat).putLong(who.getMostSignificantBits()).putLong(who.getLeastSignificantBits())
+            .put((byte) what).put((byte) text.length).put(text).array();
     }
 
     static byte[] frame(Frame frame, UUID sender) {
@@ -222,6 +243,11 @@ final class ModProtocol {
                 }
                 case UPLOAD_CANCEL -> new UploadCancel();
                 case CLIP_WANT -> new ClipWant(in.getLong(), in.getInt());
+                case VOICE_WANT -> new VoiceWant(in.getLong(), in.getInt());
+                case TYPES -> {
+                    int what = in.get();
+                    yield what < TYPES_NOTHING || what > TYPES_VOICE ? null : new Types(what, in.getLong());
+                }
                 case CHAT_KEY -> {
                     boolean replace = in.get() != 0;
                     if (in.remaining() != PhoneSecrets.KEY) yield null;

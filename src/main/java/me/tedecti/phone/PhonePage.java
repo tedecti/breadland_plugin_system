@@ -106,8 +106,16 @@ public sealed interface PhonePage {
      * @param share  a post in the message, null if there is none
      * @param id     its number, 0 if nobody can react to it
      * @param secret the text that only the mods of the two can read, null if it is not locked
+     * @param voice  null if there is none
      */
-    record Line(UUID sender, String name, String text, String time, long image, String action, String status, Share share, long id, List<Reaction> reactions, byte[] secret) {}
+    record Line(UUID sender, String name, String text, String time, long image, String action, String status, Share share, long id, List<Reaction> reactions, byte[] secret, Voice voice) {
+        Line(UUID sender, String name, String text, String time, long image, String action, String status, Share share, long id, List<Reaction> reactions, byte[] secret) {
+            this(sender, name, text, time, image, action, status, share, id, reactions, secret, null);
+        }
+    }
+
+    /** A voice message. @param size of its file, 0 if it is gone */
+    record Voice(long id, int size) {}
 
     /** @param kind one of {@link PhoneReactionStore}; a comment has only the first one, a heart */
     record Reaction(int kind, int count, boolean mine) {}
@@ -137,9 +145,10 @@ public sealed interface PhonePage {
      * @param header    null if this is not a chat: then there is only the title
      * @param react     where a reaction leads: the number of the message is added, and in a chat also the kind; null if one may not react
      * @param question  shown with the buttons in place of the text field, for a chat that has not been accepted yet; null for nothing
+     * @param voiceSeconds how long a voice message may be, 0 if they cannot be sent here
      */
     record ChatPage(String title, String back, String details, String send, String hint, int maxLength, String attach, boolean names,
-                    List<Line> lines, String older, Header header, String react, String question, List<Button> buttons) implements PhonePage {}
+                    List<Line> lines, String older, Header header, String react, String question, List<Button> buttons, int voiceSeconds) implements PhonePage {}
 
     record Thumbnail(long image, String action) {}
 

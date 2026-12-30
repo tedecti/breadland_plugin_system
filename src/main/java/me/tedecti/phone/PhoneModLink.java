@@ -53,6 +53,10 @@ class PhoneModLink implements PluginMessageListener {
 
         void clipWant(Player player, long clip, int received);
 
+        void voiceWant(Player player, long voice, int received);
+
+        void types(Player player, int what, long chat);
+
         /** @return whether others may see what is on the phone of this player now */
         boolean isShown(Player player);
     }
@@ -67,8 +71,8 @@ class PhoneModLink implements PluginMessageListener {
         final ModViewer viewer = new ModViewer();
         // Photos the mod has already; it keeps them until it leaves
         final Set<Long> images = new HashSet<>();
-        /** The last video asked for. */
-        long clip;
+        /** The last video and the last voice message asked for. */
+        long clip, voice;
         double taps = MAX_TAPS;
         long tappedAt;
     }
@@ -196,6 +200,14 @@ class PhoneModLink implements PluginMessageListener {
         if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.clip(id, size, from, part));
     }
 
+    void sendVoice(Player player, long id, int size, int from, byte[] part) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.voice(id, size, from, part));
+    }
+
+    void showTyping(Player player, long chat, UUID who, String name, int what) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.typing(chat, who, name, what));
+    }
+
     // --- Music ---
 
     void showMusic(Player player, long track, boolean playing, int millis, int seconds, String title) {
@@ -289,6 +301,10 @@ class PhoneModLink implements PluginMessageListener {
             if (!isReady(player) || want.clip() != client.clip && isTooFast(client)) return;
             client.clip = want.clip();
             taps.clipWant(player, want.clip(), want.received());
+        } else if (message instanceof ModProtocol.VoiceWant want) {
+            if (!isReady(player) || want.voice() != client.voice && isTooFast(client)) return;
+            client.voice = want.voice();
+            taps.voiceWant(player, want.voice(), want.received());
         } else if (isReady(player) && !isTooFast(client)) {
             switch (message) {
                 case ModProtocol.Look look -> onLook(player, look.owner());
@@ -298,6 +314,7 @@ class PhoneModLink implements PluginMessageListener {
                 case ModProtocol.Photo photo when ModProtocol.isJpeg(photo.jpeg(), PHOTO_WIDTH, PHOTO_HEIGHT) -> taps.photo(player, photo.jpeg());
                 case ModProtocol.UploadBegin upload -> taps.upload(player, upload);
                 case ModProtocol.UploadCancel cancel -> taps.uploadCancel(player);
+                case ModProtocol.Types types -> taps.types(player, types.what(), types.chat());
                 case ModProtocol.ChatKey own -> taps.chatKey(player, own.key(), own.replace());
                 case null, default -> { }
             }

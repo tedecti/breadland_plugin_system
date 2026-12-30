@@ -80,6 +80,8 @@ public class PhoneSocial {
     private final PhoneMedia media;
     private final Map<UUID, Long> lastSent = new HashMap<>();
     private final Map<UUID, Long> lastReaction = new HashMap<>();
+    /** Who has been told to type, and where: the end of it comes when the phone may be closed already. */
+    private final Map<UUID, Long> typing = new HashMap<>();
     private int maxLength;
     private int maxMembers;
     private int requestLimit;
@@ -125,6 +127,7 @@ public class PhoneSocial {
     public void onQuit(Player player) {
         lastSent.remove(player.getUniqueId());
         lastReaction.remove(player.getUniqueId());
+        typing.remove(player.getUniqueId());
         media.forget(player.getUniqueId());
     }
 
@@ -341,7 +344,8 @@ public class PhoneSocial {
         return new ChatPage(chat.title(), accepted ? CHATS : "requests", chat.group() ? "group/" + chatId : "contact/" + chat.other(), "send/" + chatId, "Сообщение", maxLength,
             "attach/" + chatId, chat.group(), lines(shown, "shot/" + chatId + "/", chatId, statuses(shown, viewer.id(), chat.group(), sentStatus, db.getSeen(viewer.id(), chatId)),
                 shown.isEmpty() ? Map.of() : db.reactions().of(viewer.id(), chatId, shown.getFirst().id())),
-            older(self, pages, hasMore), header, db.reactions().isAllowed(viewer.id(), chatId) ? "react/" + chatId + "/" : null, question, answers);
+            older(self, pages, hasMore), header, db.reactions().isAllowed(viewer.id(), chatId) ? "react/" + chatId + "/" : null, question, answers,
+            accepted && (chat.group() || direct && db.isAccepted(chat.other(), chatId)) ? phones.getVoices().maxSeconds() : 0);
     }
 
     /** What to write under our messages: under the last one that was read, and under the last one if it was not. */
@@ -372,7 +376,7 @@ public class PhoneSocial {
             List<PhonePage.Reaction> shown = reactions.getOrDefault(message.id(), List.of()).stream().map(each -> new PhonePage.Reaction(each.kind(), each.count(), each.mine())).toList();
             lines.add(new PhonePage.Line(message.sender(), message.senderName(), message.text(),
                 message.at() - previous > SILENCE_MILLIS ? phones.getTime().messageTime(message.at()) : null, message.image(), action, statuses.get(message.id()),
-                share(message.post(), chat), message.sender() == null ? 0 : message.id(), shown, message.secret()));
+                share(message.post(), chat), message.sender() == null ? 0 : message.id(), shown, message.secret(), message.voice()));
             previous = message.at();
         }
         return lines;
@@ -630,6 +634,40 @@ public class PhoneSocial {
             if (!phones.isOpen(player)) return;
             if (sent.status() == Status.OK) phones.show(player, "chat/" + chatId);
             else phones.show(player, "photo/" + photoId, Notice.of(sent.status() == Status.TEXT_ONLY ? "Фото можно отправить, когда игрок примет запрос" : "Фото не доставлено"));
+        });
+    }
+
+    /** @param onDone gets the answer in the main thread, also if the player has left */
+    void sendVoice(Player player, int chatId, byte[] file, long maxOwn, long maxAll, Consumer<Status> onDone) {
+        UUID self = player.getUniqueId();
+        String name = player.getName();
+        query(db -> db.sendVoice(self, chatId, file, requestLimit, maxOwn, maxAll), sent -> {
+            onDone.accept(sent.status());
+            if (sent.status() != Status.OK) return;
+            deliver(sent, self, name, "Голосовое сообщение");
+            // The recording goes on its way for a second or two: the player may be reading something else by now
+            String screen = player.isOnline() ? phones.getVisible(player) : null;
+            if (screen != null && isPage(screen, "chat/" + chatId)) phones.showAgain(player);
+        });
+    }
+
+    /** Tells the others in the chat that somebody types there. Nobody learns it from a player in GodVanish. */
+    void types(Player player, int what, long chat) {
+        UUID self = player.getUniqueId();
+        if (what == ModProtocol.TYPES_NOTHING) {
+            Long before = typing.remove(self);
+            if (before == null || before != chat) return;
+        } else {
+            String screen = phones.getScreen(player);
+            if (screen == null || !isPage(screen, "chat/" + chat) || plugin.getGodVanishManager().isVanished(player)) return;
+            typing.put(self, chat);
+        }
+        String name = player.getName();
+        query(db -> db.getTypingReaders(self, chat), readers -> {
+            for (UUID id : readers) {
+                Player reader = plugin.getServer().getPlayer(id);
+                if (reader != null && reader.canSee(player)) phones.getMod().showTyping(reader, chat, self, name, what);
+            }
         });
     }
 

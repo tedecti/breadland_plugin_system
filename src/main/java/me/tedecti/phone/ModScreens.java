@@ -147,6 +147,8 @@ final class ModScreens {
                         }
                         out.writeShort(line.secret() == null ? 0xFFFF : line.secret().length);
                         if (line.secret() != null) out.write(line.secret());
+                        out.writeLong(line.voice() == null ? 0 : line.voice().id());
+                        if (line.voice() != null) out.writeInt(line.voice().size());
                     }
                     text(out, chat.older());
                     out.writeBoolean(chat.header() != null);
@@ -161,6 +163,7 @@ final class ModScreens {
                     text(out, chat.react());
                     text(out, chat.question());
                     buttons(out, chat.buttons());
+                    out.writeShort(chat.voiceSeconds());
                 }
                 case GridPage grid -> {
                     out.writeByte(6);

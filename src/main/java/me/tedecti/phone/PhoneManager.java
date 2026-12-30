@@ -53,6 +53,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     private final PhoneModLink mod;
     private final PhoneMusic music;
     private final PhoneClips clips;
+    private final PhoneVoices voices;
     private final PhoneReports reports;
     private final PhoneNotes notes;
     private final PhoneGames games;
@@ -75,6 +76,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         this.calls = new PhoneCalls(plugin, this, store, voice);
         this.music = new PhoneMusic(plugin, this, social, voice);
         this.clips = new PhoneClips(plugin, this, social);
+        this.voices = new PhoneVoices(this, social);
         this.reports = new PhoneReports(plugin, this, social);
         this.notes = new PhoneNotes(this, social);
         this.games = new PhoneGames(plugin, this, social);
@@ -85,6 +87,7 @@ public class PhoneManager implements PhoneModLink.Taps {
             long from = System.nanoTime();
             calls.tick();
             clips.tick();
+            voices.tick();
             stats.add(PhoneStats.TICK, from);
         }, 1L, 1L);
         this.secondTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tickSecond, 20L, 20L);
@@ -119,6 +122,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         calls.load(config);
         music.load(config);
         clips.load(config);
+        voices.load(config);
         reports.load(config);
         notes.load(config);
         browser = config.getBoolean("browser.enabled");
@@ -155,6 +159,15 @@ public class PhoneManager implements PhoneModLink.Taps {
 
     PhoneClips getClips() {
         return clips;
+    }
+
+    PhoneVoices getVoices() {
+        return voices;
+    }
+
+    /** @return null if they are not here */
+    Player getPlayer(UUID id) {
+        return plugin.getServer().getPlayer(id);
     }
 
     PhonePrinter getPrinter() {
@@ -194,6 +207,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         calls.leave(player);
         music.onQuit(player);
         clips.forget(player.getUniqueId());
+        voices.forget(player.getUniqueId());
         games.onQuit(player);
         mod.onQuit(player);
         sessions.remove(player.getUniqueId());
@@ -457,6 +471,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     @Override
     public void upload(Player player, ModProtocol.UploadBegin upload) {
         if (upload.kind() == ModProtocol.CLIP_FILE) clips.beginUpload(player, upload.id(), upload.size(), upload.name());
+        else if (upload.kind() == ModProtocol.VOICE_FILE) voices.beginUpload(player, upload.id(), upload.size(), upload.name());
         else if (upload.kind() == ModProtocol.MUSIC_FILE) music.beginUpload(player, upload.id(), upload.size(), upload.name());
     }
 
@@ -465,17 +480,29 @@ public class PhoneManager implements PhoneModLink.Taps {
         // Whichever of them waits for a file with this number
         music.addToUpload(player, part.id(), part.from(), part.part());
         clips.addToUpload(player, part.id(), part.from(), part.part());
+        voices.addToUpload(player, part.id(), part.from(), part.part());
     }
 
     @Override
     public void uploadCancel(Player player) {
         music.cancelUpload(player);
         clips.cancelUpload(player);
+        voices.cancelUpload(player);
     }
 
     @Override
     public void clipWant(Player player, long clip, int received) {
         clips.want(player, clip, received);
+    }
+
+    @Override
+    public void voiceWant(Player player, long voice, int received) {
+        voices.want(player, voice, received);
+    }
+
+    @Override
+    public void types(Player player, int what, long chat) {
+        social.types(player, what, chat);
     }
 
     /** What an administrator has put in the folder for imports. */
@@ -492,6 +519,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         long from = System.nanoTime();
         music.tickSecond();
         clips.tickSecond();
+        voices.tickSecond();
         games.tickSecond();
         unlocked.keySet().removeIf(id -> {
             Player player = plugin.getServer().getPlayer(id);

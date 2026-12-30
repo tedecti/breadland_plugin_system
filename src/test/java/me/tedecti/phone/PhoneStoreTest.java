@@ -146,15 +146,86 @@ class PhoneStoreTest {
         assertNull(PhoneSecrets.read(base.encodeToString(Arrays.copyOf(most, most.length + 1))));
     }
 
+    private static byte[] voice(int size) {
+        byte[] file = new byte[size];
+        file[0] = PhoneVoiceStore.OPEN;
+        return file;
+    }
+
+    private PhonePage.Voice lastVoice(UUID player, long chat) throws SQLException {
+        return db.getMessages(player, chat, 1).getFirst().voice();
+    }
+
+    @Test
+    void voicesAreHeardOnlyInTheirChat() throws SQLException {
+        db.addContact(BOB, ANN);
+        long chat = db.openDirectChat(ANN, BOB).id();
+        assertEquals(Status.OK, db.sendVoice(ANN, chat, voice(500), 5, 10_000, 10_000).status());
+        PhonePage.Voice sent = lastVoice(BOB, chat);
+        assertEquals(500, sent.size());
+        assertArrayEquals(voice(500), db.voices().load(BOB, sent.id()));
+        assertNull(db.voices().load(EVE, sent.id()));
+        assertNull(db.voices().load(BOB, sent.id() + 1));
+        assertEquals("Голосовое сообщение", db.getChats(BOB, false, true, 10, 0).getFirst().lastText());
+        assertEquals(Status.NOT_FOUND, db.sendVoice(ANN, chat, new byte[500], 5, 10_000, 10_000).status());
+        assertEquals(Status.NOT_FOUND, db.sendVoice(EVE, chat, voice(500), 5, 10_000, 10_000).status());
+
+        // With keys of both it must be locked, and for them
+        db.setKey(ANN, key(1), false);
+        db.setKey(BOB, key(2), false);
+        assertEquals(Status.KEY, db.sendVoice(ANN, chat, voice(500), 5, 10_000, 10_000).status());
+        assertEquals(Status.KEY, db.sendVoice(ANN, chat, secret(key(1), key(3)), 5, 10_000, 10_000).status());
+        assertEquals(Status.OK, db.sendVoice(ANN, chat, secret(key(1), key(2)), 5, 10_000, 10_000).status());
+        assertArrayEquals(secret(key(1), key(2)), db.voices().load(BOB, lastVoice(BOB, chat).id()));
+        // Not to a stranger
+        assertEquals(Status.TEXT_ONLY, db.sendVoice(EVE, db.openDirectChat(EVE, ANN).id(), voice(500), 5, 10_000, 10_000).status());
+    }
+
+    @Test
+    void oldVoicesMakeRoom() throws SQLException {
+        long group = db.createGroup(ANN, "g").id();
+        db.addContact(BOB, ANN);
+        db.addToGroup(ANN, group, BOB, 5);
+        db.sendVoice(ANN, group, voice(400), 5, 1000, 5000);
+        PhonePage.Voice first = lastVoice(ANN, group);
+        db.sendVoice(ANN, group, voice(400), 5, 1000, 5000);
+        PhonePage.Voice second = lastVoice(ANN, group);
+        db.sendVoice(ANN, group, voice(400), 5, 1000, 5000);
+        assertNull(db.voices().load(ANN, first.id()));
+        assertArrayEquals(voice(400), db.voices().load(ANN, second.id()));
+        assertEquals(List.of(0, 400, 400), db.getMessages(ANN, group, 3).stream().map(message -> message.voice().size()).toList());
+        // The room of everybody
+        db.sendVoice(BOB, group, voice(400), 5, 1000, 900);
+        assertNull(db.voices().load(ANN, second.id()));
+        assertEquals(2, new File(folder, "voice").list().length);
+        db.removeFromGroup(ANN, group, ANN);
+        db.removeFromGroup(BOB, group, BOB);
+        assertEquals(0, new File(folder, "voice").list().length);
+    }
+
+    @Test
+    void typingIsSeenByFriends() throws SQLException {
+        long chat = db.openDirectChat(ANN, BOB).id();
+        db.send(ANN, chat, "hi", 0, 0, 5);
+        // A request is not accepted yet
+        assertEquals(List.of(), db.getTypingReaders(ANN, chat));
+        db.accept(BOB, chat);
+        assertEquals(List.of(BOB), db.getTypingReaders(ANN, chat));
+        assertEquals(List.of(), db.getTypingReaders(EVE, chat));
+        db.setBlocked(BOB, ANN, true);
+        assertEquals(List.of(), db.getTypingReaders(ANN, chat));
+        assertEquals(List.of(), db.getTypingReaders(BOB, chat));
+    }
+
     /** The same bytes are read in the tests of the mod. */
     @Test
     void theChatOnTheWire() {
         UUID id = new UUID(1, 2);
-        PhonePage.Line line = new PhonePage.Line(id, null, "", null, 0, null, null, null, 17, List.of(), new byte[]{1, 2, 3});
+        PhonePage.Line line = new PhonePage.Line(id, null, "", null, 0, null, null, null, 17, List.of(), new byte[]{1, 2, 3}, new PhonePage.Voice(5, 9));
         String hex = java.util.HexFormat.of().formatHex(ModScreens.write(new ModScreens.View("chat/1", true, "red", "ocean", false, 0), new PhonePage.ChatPage("Bob", "b", "d", "s", "h", 256,
-            "a", false, List.of(line), null, new PhonePage.Header(id, true, "c", null, key(7), null), "z", null, List.of())));
-        assertTrue(hex.endsWith("0000000000000011" + "00" + "0003010203" + "ffff" + "01" + "00000000000000010000000000000002" + "01" + "000163" + "ffff" + "01" + "07".repeat(32) + "00"
-            + "00017a" + "ffff" + "00"), hex);
+            "a", false, List.of(line), null, new PhonePage.Header(id, true, "c", null, key(7), null), "z", null, List.of(), 60)));
+        assertTrue(hex.endsWith("0000000000000011" + "00" + "0003010203" + "000000000000000500000009" + "ffff" + "01" + "00000000000000010000000000000002" + "01" + "000163" + "ffff" + "01" + "07".repeat(32) + "00"
+            + "00017a" + "ffff" + "00" + "003c"), hex);
         byte[] message = ByteBuffer.allocate(34).put((byte) 0x28).put((byte) 1).put(key(7)).array();
         assertArrayEquals(key(7), ((ModProtocol.ChatKey) ModProtocol.read(message)).key());
         assertNull(ModProtocol.read(Arrays.copyOf(message, 33)));
