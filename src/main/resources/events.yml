@@ -1,36 +1,25 @@
-# Death Note Configuration
-
 death-note:
   enabled: true
-  death-delay: 40 # Seconds until death when no time is written
-  min-delay: 10 # Shortest time that can be written, in seconds
-  max-delay: 3600 # Longest time that can be written, in seconds
-  cooldown: 300 # Seconds before the same note can be used again
-
-  # "Know the victim's face"
+  death-delay: 40
+  min-delay: 10
+  max-delay: 3600
+  cooldown: 300
   know-face:
-    # none   - anyone can be written
-    # radius - the victim must be online, in the same world and within `radius` blocks
-    # seen   - the owner must have seen the victim (in view, not behind walls) within `memory-minutes`
-    # face   - like seen, but the victim must be facing the owner and not hide their face
     mode: face
     radius: 1000
-    view-distance: 48 # Blocks
-    fov: 140 # Owner's field of view, degrees
-    face-angle: 120 # How directly the victim must face the owner, degrees
-    memory-minutes: 1440 # How long a face is remembered; 0 = forever
+    view-distance: 48
+    fov: 140
+    face-angle: 120
+    memory-minutes: 1440
     invisibility-hides-face: true
     concealing-helmets: [CARVED_PUMPKIN, PLAYER_HEAD, ZOMBIE_HEAD, SKELETON_SKULL, WITHER_SKELETON_SKULL, CREEPER_HEAD, PIGLIN_HEAD, DRAGON_HEAD]
     check-interval-ticks: 10
-
-  # Every note death is a heart attack; the message is set here
   default-cause: heart-attack
   causes:
     heart-attack:
       name: "Сердечный приступ"
       effect: none
       death-message: "&4%player% &cумер от сердечного приступа."
-
   messages:
     prefix: "&8[&4Тетрадь смерти&8] &r"
     received: "&4Вы были награждены богом смерти."

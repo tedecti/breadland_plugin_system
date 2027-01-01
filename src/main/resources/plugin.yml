@@ -4,9 +4,7 @@ main: me.tedecti.BreadlandPlugin
 api-version: '26.3'
 authors: [tedecti]
 description: A modular plugin for server events and features
-
 softdepend: [voicechat]
-
 commands:
   deathnote:
     description: Death Note management
@@ -24,7 +22,6 @@ commands:
     description: Makes you invisible to everyone except one player
     usage: /godvanish <player>
     permission: breadland.godvanish
-
 permissions:
   breadland.deathnote.create:
     description: Allows creating Death Notes
