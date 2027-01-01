@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.logging.Level;
 
 /**
  * The phone module: who has a phone open, on which screen, and what a tap does. The phone itself is drawn by the client
@@ -59,6 +60,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     private final PhoneGames games;
     private final PhoneSounds sounds;
     private final PhoneChests chests;
+    private final PhoneCooldowns cooldowns = new PhoneCooldowns();
     private final Map<UUID, Integer> unread = new HashMap<>();
     private final BukkitTask secondTask;
     private final BukkitTask callTask;
@@ -72,7 +74,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         this.store = new PhoneStore(new File(plugin.getDataFolder(), "phone.db"), plugin.getLogger());
         this.store.setStats(stats);
         this.printer = new PhonePrinter(plugin, store);
-        this.social = new PhoneSocial(plugin, this, store, printer);
+        this.social = new PhoneSocial(plugin, this, store);
         VoiceChatBridge voice = loadVoice();
         this.calls = new PhoneCalls(plugin, this, store, voice);
         this.music = new PhoneMusic(plugin, this, social, voice);
@@ -90,6 +92,10 @@ public class PhoneManager implements PhoneModLink.Taps {
             calls.tick();
             clips.tick();
             voices.tick();
+            chests.tick((reader, answer) -> {
+                Player player = plugin.getServer().getPlayer(reader);
+                if (player != null) mod.sendChests(player, answer);
+            });
             stats.add(PhoneStats.TICK, from);
         }, 1L, 1L);
         this.secondTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tickSecond, 20L, 20L);
@@ -128,7 +134,6 @@ public class PhoneManager implements PhoneModLink.Taps {
         reports.load(config);
         notes.load(config);
         browser = config.getBoolean("browser.enabled");
-        printer.setNeedsMap(config.getBoolean("camera.print-needs-map"));
         photoCooldownMillis = Math.max(0, config.getLong("camera.cooldown-seconds")) * 1000;
     }
 
@@ -140,15 +145,28 @@ public class PhoneManager implements PhoneModLink.Taps {
     public void shutdown() {
         secondTask.cancel();
         callTask.cancel();
-        calls.shutdown();
-        music.shutdown();
-        games.shutdown();
+        quietly(calls::shutdown);
+        quietly(music::shutdown);
+        quietly(games::shutdown);
         for (UUID id : Set.copyOf(sessions.keySet())) {
             Player player = plugin.getServer().getPlayer(id);
-            if (player != null) putAway(player);
+            if (player != null) quietly(() -> putAway(player));
         }
-        mod.close();
+        quietly(mod::close);
         store.close();
+    }
+
+    /** Whatever goes wrong while the server stops, the database must still be closed. */
+    private void quietly(Runnable step) {
+        try {
+            step.run();
+        } catch (RuntimeException | LinkageError e) {
+            plugin.getLogger().log(Level.WARNING, "The phone did not stop cleanly", e);
+        }
+    }
+
+    PhoneCooldowns getCooldowns() {
+        return cooldowns;
     }
 
     PhoneCalls getCalls() {
@@ -420,6 +438,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         }
 
         int slash = path.indexOf('/');
+        if (slash == 0) return;
         String action = slash < 0 ? path : path.substring(0, slash);
         String argument = slash < 0 ? "" : path.substring(slash + 1);
         switch (action) {
@@ -427,7 +446,7 @@ public class PhoneManager implements PhoneModLink.Taps {
             case "app" -> {
                 // The phone has only one camera
                 if (argument.equals("camera") && calls.isInCall(player)) show(player, calls.startScreen(player));
-                else if (PhoneApp.byId(argument.split("/")[0]) != null) show(player, path);
+                else if (PhoneApp.byId(argument.split("/", 2)[0]) != null) show(player, path);
             }
             case "wallpaper" -> {
                 if (settings.setWallpaper(player, argument)) lookChanged(player, session);
@@ -518,8 +537,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     @Override
     public void chestsWant(Player player, java.util.List<ModProtocol.ChestPlace> places) {
         if (!item.isHolding(player)) return;
-        byte[] answer = chests.read(player, places);
-        if (answer != null) mod.sendChests(player, answer);
+        chests.want(player, places);
     }
 
     /** What an administrator has put in the folder for imports. */
@@ -538,6 +556,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         clips.tickSecond();
         voices.tickSecond();
         games.tickSecond();
+        cooldowns.tidy();
         unlocked.keySet().removeIf(id -> {
             Player player = plugin.getServer().getPlayer(id);
             return player == null || !item.isHolding(player);

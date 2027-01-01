@@ -32,6 +32,8 @@ import java.util.function.Consumer;
 class PhoneGames {
     private static final String APP = "app/games", CHESS = "chess";
     private static final int MAX_ACTIVE = 10;
+    /** The same player hears about an invitation again only after this. */
+    static final long INVITE_PAUSE = 20_000;
     private static final Set<String> SCREENS = Set.of("sudoku", "wordle", CHESS, "chessnew", "chessgiveup");
     private static final int YOUR_TURN = 0xFF34A853, INVITED = 0xFF1E88F5;
 
@@ -86,11 +88,11 @@ class PhoneGames {
         PhoneSocial.Viewer viewer = social.viewer(player);
         String[] path = screen.split("/");
         String unoMark = uno.mark(self);
-        social.query(db -> page(db, viewer, path, unoMark, notice), page -> {
+        social.load(player, isWanted, db -> page(db, viewer, path, unoMark, notice), page -> {
             if (!player.isOnline() || !isWanted.getAsBoolean()) return;
             if (page == null) phones.show(player, path[0].equals("app") ? PhoneManager.HOME : CHESS);
             else onReady.accept(page);
-        });
+        }, onReady);
         // The server may have stopped while the bot was thinking
         if (path[0].equals(CHESS) && path.length > 1) letBotMove(PhoneSocial.number(path, 1));
     }
@@ -212,7 +214,9 @@ class PhoneGames {
             }, "Соперник сдался");
             case "chessdraw" -> change(player, id, (db, game) -> {
                 if (game.state() != State.PLAYING || game.isBot()) return;
-                boolean agreed = game.offer() != null && !self.equals(game.offer());
+                // Offered already: nothing new for the other one
+                if (self.equals(game.offer())) return;
+                boolean agreed = game.offer() != null;
                 db.chess().update(id, game.moves(), agreed ? State.DRAW : State.PLAYING, agreed ? null : self);
             }, "Соперник говорит о ничьей");
             default -> {
@@ -249,7 +253,7 @@ class PhoneGames {
             phones.show(player, CHESS + "/" + answer.game());
             Player friend = plugin.getServer().getPlayer(other);
             // Strangers do not disturb: their games are only seen in the list
-            if (friend != null && answer.known() && phones.canNotify(friend)) phones.notifyMessage(friend, self, name, "Зовёт сыграть в шахматы", CHESS + "/" + answer.game());
+            if (friend != null && answer.known() && phones.canNotify(friend) && phones.getCooldowns().pass(self, "invite/" + other, INVITE_PAUSE)) phones.notifyMessage(friend, self, name, "Зовёт сыграть в шахматы", CHESS + "/" + answer.game());
         });
     }
 
@@ -283,7 +287,7 @@ class PhoneGames {
                 phones.notifyMessage(friend, self, "Шахматы: " + name, over ? status(game, other) : news, CHESS + "/" + id);
             }
             letBotMove(id);
-        });
+        }, () -> social.tellFailed(player));
     }
 
     private static void play(PhoneStore db, Game game, UUID who, String move) throws SQLException {
@@ -342,8 +346,8 @@ class PhoneGames {
                 }, after -> {
                     thinking.remove(id);
                     after.ifPresent(now -> refresh(now, null));
-                });
+                }, () -> thinking.remove(id));
             });
-        });
+        }, () -> thinking.remove(id));
     }
 }

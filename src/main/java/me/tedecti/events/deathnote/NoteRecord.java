@@ -14,6 +14,7 @@ public class NoteRecord {
     private final List<DeathEntry> entries = new ArrayList<>();
     private boolean active;
     private long cooldownUntil;
+    private boolean lost; // Fell into the void while the owner was away: given back when they join
 
     public NoteRecord(UUID bookId, UUID owner, boolean active, long cooldownUntil) {
         this.bookId = bookId;
@@ -28,6 +29,9 @@ public class NoteRecord {
     public boolean isActive() { return active; }
     public long getCooldownUntil() { return cooldownUntil; }
 
+    public boolean isLost() { return lost; }
+
+    public void setLost(boolean lost) { this.lost = lost; }
     public void setActive(boolean active) { this.active = active; }
     public void setCooldownUntil(long cooldownUntil) { this.cooldownUntil = cooldownUntil; }
 

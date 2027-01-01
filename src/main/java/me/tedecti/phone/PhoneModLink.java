@@ -377,6 +377,8 @@ class PhoneModLink implements PluginMessageListener {
 
     private static boolean canLook(Player viewer, Player owner) {
         if (viewer == owner || viewer.getWorld() != owner.getWorld() || !viewer.canSee(owner)) return false;
+        // The mod of the owner learns that somebody looks: someone in GodVanish must not be noticed this way
+        if (!owner.canSee(viewer)) return false;
         Vector way = owner.getEyeLocation().toVector().subtract(viewer.getEyeLocation().toVector());
         double distance = way.length();
         // Side by side the phone is not where the face is
@@ -399,6 +401,7 @@ class PhoneModLink implements PluginMessageListener {
     }
 
     private void send(Player player, String channel, byte[] message) {
-        player.sendPluginMessage(plugin, channel, message);
+        // While the server stops, the plugin is off already, and then this would throw
+        if (plugin.isEnabled()) player.sendPluginMessage(plugin, channel, message);
     }
 }

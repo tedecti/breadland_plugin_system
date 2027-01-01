@@ -87,11 +87,11 @@ public class PhoneSocial {
     private int requestLimit;
     private long cooldownMillis;
 
-    PhoneSocial(BreadlandPlugin plugin, PhoneManager phones, PhoneStore store, PhonePrinter printer) {
+    PhoneSocial(BreadlandPlugin plugin, PhoneManager phones, PhoneStore store) {
         this.plugin = plugin;
         this.phones = phones;
         this.store = store;
-        this.media = new PhoneMedia(phones, this, printer);
+        this.media = new PhoneMedia(phones, this);
     }
 
     public void load(FileConfiguration config) {
@@ -154,8 +154,7 @@ public class PhoneSocial {
     /** Reads the screen from the database and shows it a moment later, unless the player has gone somewhere else. */
     void open(Player player, String screen, Notice notice, BooleanSupplier isWanted, Consumer<PhonePage> onReady) {
         if (!store.isOpen()) {
-            onReady.accept(screen.equals(PhoneManager.LOCK) ? new LockPage(List.of())
-                : new ListPage("Нет сети", PhoneManager.HOME, null, List.of(), "Связь недоступна", List.of(), null, null));
+            onReady.accept(screen.equals(PhoneManager.LOCK) ? new LockPage(List.of()) : offline());
             return;
         }
 
@@ -233,7 +232,7 @@ public class PhoneSocial {
 
     private PhonePage chats(PhoneStore db, Viewer viewer, int page, Notice notice) throws SQLException {
         int size = ROWS_ON_PAGE;
-        List<Summary> found = db.getChats(viewer.id(), false, true, size + 1, page * size);
+        List<Summary> found = db.getChats(viewer.id(), false, true, size + 1, offset(page, size));
         List<Row> rows = new ArrayList<>();
         int requests = page == 0 ? db.countRequests(viewer.id()) : 0;
         if (requests > 0) rows.add(new Row(null, "Запросы", "Пишут не из контактов", String.valueOf(requests), 0, null, "requests"));
@@ -250,7 +249,7 @@ public class PhoneSocial {
 
     private PhonePage requests(PhoneStore db, Viewer viewer, int page) throws SQLException {
         int size = ROWS_ON_PAGE;
-        List<Summary> found = db.getRequests(viewer.id(), size + 1, page * size);
+        List<Summary> found = db.getRequests(viewer.id(), size + 1, offset(page, size));
         List<Row> rows = chatRows(found.subList(0, Math.min(size, found.size())), viewer);
         return new ListPage("Запросы", CHATS, null, rows, rows.isEmpty() ? "Запросов нет" : "", List.of(),
             previous("requests", page), found.size() > size ? "requests/" + (page + 1) : null);
@@ -270,7 +269,7 @@ public class PhoneSocial {
 
     private PhonePage calls(PhoneStore db, Viewer viewer, int page) throws SQLException {
         int size = ROWS_ON_PAGE;
-        List<PhoneStore.CallRecord> found = db.getCalls(viewer.id(), size + 1, page * size);
+        List<PhoneStore.CallRecord> found = db.getCalls(viewer.id(), size + 1, offset(page, size));
         List<Row> rows = new ArrayList<>();
         for (PhoneStore.CallRecord each : found.subList(0, Math.min(size, found.size()))) {
             String kind = switch (each.kind()) {
@@ -445,7 +444,7 @@ public class PhoneSocial {
     static ListPage people(String title, String back, String plus, List<Person> people, Viewer viewer, String action,
                                    String note, List<Button> buttons, String self, int page) {
         int size = ROWS_ON_PAGE;
-        int from = Math.min(page * size, people.size());
+        int from = Math.min(offset(page, size), people.size());
         int to = Math.min(from + size, people.size());
         List<Row> rows = people.subList(from, to).stream().map(person -> personRow(person, viewer, action + person.id())).toList();
         return new ListPage(title, back, plus, rows, note, buttons, previous(self, page), to < people.size() ? self + "/" + (page + 1) : null);
@@ -486,7 +485,11 @@ public class PhoneSocial {
             case "makegroup" -> {
                 String title = clean(input, MAX_GROUP_TITLE);
                 if (title.isEmpty()) phones.show(player, "newgroup", Notice.of("Введите название"));
-                else act(player, db -> db.createGroup(self, title), chat -> phones.show(player, "group/" + chat.id()));
+                // A second tap on the same button is not another group
+                else if (phones.getCooldowns().pass(self, "makegroup", 2000)) act(player, db -> java.util.Optional.ofNullable(db.createGroup(self, title)), chat -> {
+                    if (chat.isPresent()) phones.show(player, "group/" + chat.get().id());
+                    else phones.show(player, "newgroup", new Notice("У вас уже " + PhoneStore.MAX_OWN_GROUPS + " групп", title));
+                });
             }
             case "savecontact" -> {
                 String name = clean(input, MAX_NAME);
@@ -525,19 +528,31 @@ public class PhoneSocial {
                 db.setBlocked(self, other, parts[0].equals("block"));
                 return true;
             }, done -> phones.show(player, "contact/" + other)));
-            case "add" -> withPerson(parts, 2, other -> act(player, db -> db.addToGroup(self, chatId, other, maxMembers), status ->
+            case "add" -> withPerson(parts, 2, other -> {
+                if (phones.getCooldowns().pass(self, "add", 300)) act(player, db -> db.addToGroup(self, chatId, other, maxMembers), status ->
                 phones.show(player, "group/" + chatId, Notice.of(switch (status) {
                     case OK, ALREADY -> "";
                     case FULL -> "В группе нет мест";
+                    case TOO_MANY -> "Дождитесь ответа тех, кого вы уже позвали";
                     default -> "Этого игрока нельзя добавить";
-                }))));
-            case "kick" -> withPerson(parts, 2, other -> act(player, db -> db.removeFromGroup(self, chatId, other), status -> phones.show(player, "group/" + chatId)));
-            case "leave" -> act(player, db -> db.removeFromGroup(self, chatId, self), status -> phones.show(player, CHATS));
+                })));
+            });
+            case "kick" -> withPerson(parts, 2, other -> remove(player, chatId, other, "group/" + chatId));
+            case "leave" -> remove(player, chatId, self, CHATS);
             default -> {
                 return false;
             }
         }
         return true;
+    }
+
+    /** Out of the group, and out of its talk too, even if the phone has been put away meanwhile. */
+    private void remove(Player player, int chatId, UUID who, String next) {
+        UUID self = player.getUniqueId();
+        query(db -> db.removeFromGroup(self, chatId, who), status -> {
+            if (status == Status.OK) phones.getCalls().leaveGroup(who, chatId);
+            if (phones.isOpen(player)) phones.show(player, next);
+        }, () -> tellFailed(player));
     }
 
     /** Those who read this chat now see the reaction at once; nobody is disturbed because of it. */
@@ -648,7 +663,7 @@ public class PhoneSocial {
             // The recording goes on its way for a second or two: the player may be reading something else by now
             String screen = player.isOnline() ? phones.getVisible(player) : null;
             if (screen != null && isPage(screen, "chat/" + chatId)) phones.showAgain(player);
-        });
+        }, () -> onDone.accept(Status.NOT_FOUND));
     }
 
     /** Tells the others in the chat that somebody types there. Nobody learns it from a player in GodVanish. */
@@ -733,16 +748,38 @@ public class PhoneSocial {
 
     /** Runs a query, then goes on in the main thread. */
     <T> void query(PhoneStore.Query<T> query, Consumer<T> onDone) {
-        store.run(query, result -> {
-            if (plugin.isEnabled()) plugin.getServer().getScheduler().runTask(plugin, () -> onDone.accept(result));
+        query(query, onDone, () -> { });
+    }
+
+    /** @param onFail is called in the main thread instead, if the database does not work */
+    <T> void query(PhoneStore.Query<T> query, Consumer<T> onDone, Runnable onFail) {
+        store.run(query, result -> inMain(() -> onDone.accept(result)), () -> inMain(onFail));
+    }
+
+    private void inMain(Runnable action) {
+        if (plugin.isEnabled()) plugin.getServer().getScheduler().runTask(plugin, action);
+    }
+
+    /** For a screen: if the database does not work, the player sees it instead of a phone that does not answer. */
+    <T> void load(Player player, BooleanSupplier isWanted, PhoneStore.Query<T> query, Consumer<T> onDone, Consumer<PhonePage> onReady) {
+        query(query, onDone, () -> {
+            if (player.isOnline() && isWanted.getAsBoolean()) onReady.accept(offline());
         });
+    }
+
+    private static PhonePage offline() {
+        return new ListPage("Нет сети", PhoneManager.HOME, null, List.of(), "Связь недоступна", List.of(), null, null);
+    }
+
+    void tellFailed(Player player) {
+        if (player.isOnline()) phones.getMod().notify(player, null, 3, "Нет связи", "Не получилось, попробуйте ещё раз", null);
     }
 
     /** A query made by a button: its result only matters while the phone is still open. */
     <T> void act(Player player, PhoneStore.Query<T> query, Consumer<T> onDone) {
         query(query, result -> {
             if (phones.isOpen(player)) onDone.accept(result);
-        });
+        }, () -> tellFailed(player));
     }
 
     static void withPerson(String[] path, int index, Consumer<UUID> action) {
@@ -758,6 +795,11 @@ public class PhoneSocial {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    /** Where a page of a list begins. The number of the page may be as large as they like. */
+    static int offset(int page, int size) {
+        return (int) Math.min((long) page * size, Integer.MAX_VALUE / 2);
     }
 
     static UUID id(String[] path, int index) {

@@ -23,6 +23,7 @@ import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -217,13 +218,19 @@ public class DeathNoteManager implements Listener {
         return item;
     }
 
+    /** What does not fit falls in front of the player. */
+    void giveOrDrop(Player player, ItemStack item) {
+        player.getInventory().addItem(item).values()
+            .forEach(left -> player.getWorld().dropItemNaturally(player.getLocation(), left));
+    }
+
     public ItemStack createDeathNote(Player owner) {
         UUID bookId = UUID.randomUUID();
         storage.addNote(new NoteRecord(bookId, owner.getUniqueId(), true, 0));
         storage.save();
 
         // Выдаем книгу правил вместе с тетрадью
-        owner.getInventory().addItem(createRuleBook(owner));
+        giveOrDrop(owner, createRuleBook(owner));
         eyes.refreshHealth(owner);
         return createNoteItem(bookId, owner.getUniqueId());
     }
@@ -594,6 +601,25 @@ public class DeathNoteManager implements Listener {
         if (!inventory.isEmpty()) removeNotesFromInventory(inventory, ownerUUID);
     }
 
+    /** A note that fell into the void comes back to its owner, now or when they join. */
+    public void onNoteLost(NoteRecord note) {
+        note.setLost(true);
+        storage.save();
+        Player owner = plugin.getServer().getPlayer(note.getOwner());
+        if (owner != null) returnLostNote(owner);
+    }
+
+    private void returnLostNote(Player owner) {
+        for (NoteRecord note : List.copyOf(storage.getNotes())) {
+            if (!note.isLost() || !note.getOwner().equals(owner.getUniqueId())) continue;
+            note.setLost(false);
+            storage.save();
+            if (!note.isActive()) continue;
+            giveOrDrop(owner, createNoteItem(note.getBookId(), note.getOwner()));
+            sendMessage(owner, "note-returned");
+        }
+    }
+
     // ---------------------------------------------------------------- Admin actions
 
     public boolean giveNote(CommandSender sender, Player target) {
@@ -601,7 +627,7 @@ public class DeathNoteManager implements Listener {
             sendMessage(sender, "already-owner", "%player%", target.getName());
             return false;
         }
-        target.getInventory().addItem(createDeathNote(target));
+        giveOrDrop(target, createDeathNote(target));
         sendMessage(target, "received");
         logAction(sender.getName() + " gave a Death Note to " + target.getName());
         return true;
@@ -648,18 +674,24 @@ public class DeathNoteManager implements Listener {
     public void onPlayerDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
 
-        event.getDrops().removeIf(item -> isDeathNote(item) || isRuleBook(item));
-
-        // Со смертью владельца тетрадь исчезает
-        if (storage.getActiveNoteOf(player.getUniqueId()) != null) {
-            logAction("Death Note owner " + player.getName() + " died, the note is gone");
-            loseOwnership(player.getUniqueId());
-        }
+        // Чужая тетрадь не исчезает вместе с тем, кто её нёс: она падает на землю, и владелец может её подобрать
+        event.getDrops().removeIf(item -> isOwnedNoteOrRules(item, player.getUniqueId()));
 
         String causeId = dyingFromNote.remove(player.getUniqueId());
         if (causeId != null) {
             String deathMessage = causes.get(causeId).deathMessage().replace("%player%", player.getName());
             event.setDeathMessage(ChatColor.translateAlternateColorCodes('&', deathMessage));
+        }
+    }
+
+    /** Last of all: another plugin may have cancelled the death, and then the note stays. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onOwnerDeath(PlayerDeathEvent event) {
+        Player player = event.getEntity();
+        // Со смертью владельца тетрадь исчезает
+        if (storage.getActiveNoteOf(player.getUniqueId()) != null) {
+            logAction("Death Note owner " + player.getName() + " died, the note is gone");
+            loseOwnership(player.getUniqueId());
         }
     }
 
@@ -670,6 +702,7 @@ public class DeathNoteManager implements Listener {
         convertLegacyNotes(player.getEnderChest());
         // Сердца могли поменяться, пока игрок был оффлайн (например, админ отобрал тетрадь)
         eyes.refreshHealth(player);
+        returnLostNote(player);
         // Просроченные записи на этого игрока исполнит tick(), как только он войдёт
     }
 

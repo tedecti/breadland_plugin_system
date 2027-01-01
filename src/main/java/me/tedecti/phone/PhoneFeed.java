@@ -76,20 +76,18 @@ final class PhoneFeed {
     }
 
     /** Makes the feed anew, as when the blog is opened. */
-    void restart(PhoneStore db, UUID reader, Set<UUID> contacts) throws SQLException {
+    Feed restart(PhoneStore db, UUID reader, Set<UUID> contacts) throws SQLException {
         Feed feed = new Feed();
         feed.newest = db.media().getLastPostId();
         rank(db, reader, contacts, feed);
         feeds.put(reader, feed);
+        return feed;
     }
 
     /** The post at a place in the feed, loading more if it is close to the end. @return null if there is no such place */
     Long at(PhoneStore db, UUID reader, Set<UUID> contacts, int index) throws SQLException {
         Feed feed = feeds.get(reader);
-        if (feed == null) {
-            restart(db, reader, contacts);
-            feed = feeds.get(reader);
-        }
+        if (feed == null) feed = restart(db, reader, contacts);
         while (index + AHEAD >= feed.posts.size() && grow(db, reader, feed, index)) {
             // A page at a time, until there is enough ahead or nothing more
         }

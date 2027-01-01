@@ -20,11 +20,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 
 /**
  * Chests with the materials for the schematics app. A chest can be read from afar only by those who have stood in front of it: who
@@ -38,10 +40,17 @@ final class PhoneChests {
     private static final int MOST_READERS = 64;
     private static final long PAUSE = 900;
     private static final int LARGEST = 1_000_000;
+    /** Per tick, for all players together. */
+    private static final long READ_NANOS = 500_000;
+
+    /** @param counted two chests may have become one after they were linked */
+    private record Asked(List<ModProtocol.ChestPlace> places, List<ModProtocol.Chest> chests, Set<Block> counted) {}
 
     private final NamespacedKey key;
     private final Map<UUID, byte[]> sent = new HashMap<>();
     private final Map<UUID, Long> readAt = new HashMap<>();
+    /** What is being read now, a chest at a time. */
+    private final Map<UUID, Asked> asked = new LinkedHashMap<>();
 
     PhoneChests(Plugin plugin) {
         key = new NamespacedKey(plugin, "phone_chest_readers");
@@ -50,6 +59,7 @@ final class PhoneChests {
     void onQuit(UUID player) {
         sent.remove(player);
         readAt.remove(player);
+        asked.remove(player);
     }
 
     /** @return the answer for the mod */
@@ -92,20 +102,33 @@ final class PhoneChests {
         }
     }
 
-    /** @return null if it is too soon, or if nothing has changed since the last time */
-    byte[] read(Player player, List<ModProtocol.ChestPlace> places) {
+    /** The answer comes a little later from {@link #tick}: chests full of boxes take time, and the server must not wait for all of them at once. */
+    void want(Player player, List<ModProtocol.ChestPlace> places) {
         UUID id = player.getUniqueId();
         long now = System.currentTimeMillis();
-        if (now - readAt.getOrDefault(id, 0L) < PAUSE) return null;
+        if (asked.containsKey(id) || now - readAt.getOrDefault(id, 0L) < PAUSE) return;
         readAt.put(id, now);
-        List<ModProtocol.Chest> chests = new ArrayList<>();
-        // Two chests may have become one after they were linked
-        Set<Block> counted = new HashSet<>();
-        for (ModProtocol.ChestPlace place : places) chests.add(read(id, place, counted));
-        byte[] answer = ModProtocol.chests(chests);
-        // Only chests full of boxes with everything in the game would be that large
-        if (answer.length > LARGEST) return null;
-        return Arrays.equals(sent.put(id, answer), answer) ? null : answer;
+        asked.put(id, new Asked(List.copyOf(places), new ArrayList<>(), new HashSet<>()));
+    }
+
+    /** Every tick. @param onDone gets the answers that are ready, if something has changed since the last time */
+    void tick(BiConsumer<UUID, byte[]> onDone) {
+        if (asked.isEmpty()) return;
+        long deadline = System.nanoTime() + READ_NANOS;
+        do {
+            // One chest of each in turn
+            UUID id = asked.keySet().iterator().next();
+            Asked next = asked.remove(id);
+            int done = next.chests().size();
+            if (done < next.places().size()) next.chests().add(read(id, next.places().get(done), next.counted()));
+            if (next.chests().size() < next.places().size()) {
+                asked.put(id, next);
+                continue;
+            }
+            byte[] answer = ModProtocol.chests(next.chests());
+            // Only chests full of boxes with everything in the game would be that large
+            if (answer.length <= LARGEST && !Arrays.equals(sent.put(id, answer), answer)) onDone.accept(id, answer);
+        } while (!asked.isEmpty() && System.nanoTime() < deadline);
     }
 
     private ModProtocol.Chest read(UUID player, ModProtocol.ChestPlace place, Set<Block> counted) {

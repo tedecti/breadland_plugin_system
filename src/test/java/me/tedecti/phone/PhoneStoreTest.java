@@ -97,7 +97,7 @@ class PhoneStoreTest {
     }
 
     private static byte[] secret(byte[] from, byte[] to) {
-        return ByteBuffer.allocate(100).put((byte) 1).put(from).put(to).array();
+        return ByteBuffer.allocate(110).put(PhoneSecrets.VERSION).put(from).put(to).array();
     }
 
     @Test
@@ -138,8 +138,13 @@ class PhoneStoreTest {
         java.util.Base64.Encoder base = java.util.Base64.getEncoder();
         assertNull(PhoneSecrets.read(null));
         assertNull(PhoneSecrets.read("?"));
-        assertNull(PhoneSecrets.read(base.encodeToString(new byte[100])));
-        assertNull(PhoneSecrets.read(base.encodeToString(Arrays.copyOf(secret(key(1), key(2)), 93))));
+        assertNull(PhoneSecrets.read(base.encodeToString(new byte[110])));
+        assertNull(PhoneSecrets.read(base.encodeToString(Arrays.copyOf(secret(key(1), key(2)), PhoneSecrets.AROUND))));
+        // Of the last protocol: there is no number in it
+        byte[] old = secret(key(1), key(2));
+        old[0] = 1;
+        assertNull(PhoneSecrets.read(base.encodeToString(old)));
+        assertFalse(PhoneSecrets.isLocked(old));
         assertArrayEquals(secret(key(1), key(2)), PhoneSecrets.read(base.encodeToString(secret(key(1), key(2)))));
         byte[] most = Arrays.copyOf(secret(key(1), key(2)), PhoneSecrets.MOST);
         assertArrayEquals(most, PhoneSecrets.read(base.encodeToString(most)));

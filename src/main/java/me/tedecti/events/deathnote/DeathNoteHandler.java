@@ -100,17 +100,10 @@ public class DeathNoteHandler implements Listener {
     public void onItemFallOutOfWorld(EntityRemoveEvent event) {
         if (event.getCause() != EntityRemoveEvent.Cause.OUT_OF_WORLD || !(event.getEntity() instanceof Item item)) return;
 
-        ItemStack stack = item.getItemStack().clone();
-        NoteRecord note = deathNoteManager.getNote(stack);
+        NoteRecord note = deathNoteManager.getNote(item.getItemStack());
         if (note == null || !note.isActive()) return;
 
         // Тетрадь, упавшая в пустоту, возвращается к владельцу
-        plugin.getServer().getScheduler().runTask(plugin, () -> {
-            Player owner = plugin.getServer().getPlayer(note.getOwner());
-            if (owner == null) return;
-            owner.getInventory().addItem(stack).values()
-                .forEach(left -> owner.getWorld().dropItemNaturally(owner.getLocation(), left));
-            deathNoteManager.sendMessage(owner, "note-returned");
-        });
+        plugin.getServer().getScheduler().runTask(plugin, () -> deathNoteManager.onNoteLost(note));
     }
 }

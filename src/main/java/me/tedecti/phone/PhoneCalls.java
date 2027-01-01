@@ -34,6 +34,8 @@ class PhoneCalls implements PhoneModLink.Calls {
     static final String INCOMING = "incoming";
     static final String CALLING = "calling";
     static final String IN_CALL = "incall";
+    /** The same player is not called again sooner. */
+    private static final long CALL_PAUSE = 5000;
 
     /** The order is known to the mod. */
     enum Camera { FRONT, BACK, OFF }
@@ -209,6 +211,10 @@ class PhoneCalls implements PhoneModLink.Calls {
             return;
         }
         String back = "contact/" + target;
+        if (!phones.getCooldowns().pass(caller.getUniqueId(), "call/" + target, CALL_PAUSE)) {
+            phones.show(caller, back, PhoneSocial.Notice.of("Подождите немного"));
+            return;
+        }
         Player other = plugin.getServer().getPlayer(target);
         boolean reachable = !blocked && canRing(caller, other);
         if (!reachable || isInCall(other)) {
@@ -239,6 +245,10 @@ class PhoneCalls implements PhoneModLink.Calls {
             return;
         }
 
+        if (!phones.getCooldowns().pass(caller.getUniqueId(), "callgroup/" + chat, CALL_PAUSE)) {
+            phones.show(caller, "group/" + chat, PhoneSocial.Notice.of("Подождите немного"));
+            return;
+        }
         List<Player> found = new ArrayList<>();
         for (UUID target : targets) {
             Player other = plugin.getServer().getPlayer(target);
@@ -402,6 +412,16 @@ class PhoneCalls implements PhoneModLink.Calls {
             // Someone is still being called: whoever is left waits, without a picture
             update(call);
         }
+    }
+
+    /** The player is not in the group any more: its talk is not for them. */
+    void leaveGroup(UUID id, long chat) {
+        Call call = calls.get(id);
+        Player player = plugin.getServer().getPlayer(id);
+        if (call == null || player == null || chat == 0 || call.chat != chat) return;
+        String open = phones.getScreen(player);
+        leave(player);
+        if (open != null && handles(open)) phones.show(player, PhoneManager.HOME);
     }
 
     private static Player starter(Call call) {

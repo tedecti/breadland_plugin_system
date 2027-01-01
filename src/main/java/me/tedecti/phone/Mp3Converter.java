@@ -51,8 +51,26 @@ final class Mp3Converter {
         return converter.out.toByteArray();
     }
 
+    /**
+     * Where the sound begins. The library would take as much memory as the tag at the beginning says it has, which may be
+     * 256 MB in a file of 5 KB, so it never sees the tags.
+     */
+    static int skipTags(byte[] mp3) throws BadFile {
+        int at = 0;
+        while (mp3.length - at >= 3 && mp3[at] == 'I' && mp3[at + 1] == 'D' && mp3[at + 2] == '3') {
+            if (mp3.length - at < 10) throw new BadFile("Не получилось прочитать MP3");
+            int size = (mp3[at + 6] & 127) << 21 | (mp3[at + 7] & 127) << 14 | (mp3[at + 8] & 127) << 7 | mp3[at + 9] & 127;
+            // This flag says that the header is repeated at the end
+            size += (mp3[at + 5] & 16) != 0 ? 20 : 10;
+            if (size >= mp3.length - at) throw new BadFile("Не получилось прочитать MP3");
+            at += size;
+        }
+        return at;
+    }
+
     private void run(byte[] mp3) throws JavaLayerException, BadFile {
-        Bitstream in = new Bitstream(new ByteArrayInputStream(mp3));
+        int from = skipTags(mp3);
+        Bitstream in = new Bitstream(new ByteArrayInputStream(mp3, from, mp3.length - from));
         Decoder decoder = new Decoder();
         for (Header header = in.readFrame(); header != null; header = in.readFrame()) {
             SampleBuffer samples = (SampleBuffer) decoder.decodeFrame(header, in);

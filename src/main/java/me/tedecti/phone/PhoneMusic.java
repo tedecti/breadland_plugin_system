@@ -16,7 +16,6 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -49,6 +48,7 @@ class PhoneMusic {
     private static final String ADD = "music/add";
     private static final String BYPASS = "breadland.phone.music";
     private static final int MAX_TITLE = 60;
+    private static final String NOT_SAVED = "Не получилось сохранить, попробуйте позже";
     /** Files being received or waiting for conversion, from all players: they are kept in the memory. */
     private static final int MAX_UPLOADS = 8;
     private static final long UPLOAD_PAUSE = 5_000, UPLOAD_TIMEOUT = 30_000;
@@ -229,9 +229,9 @@ class PhoneMusic {
         UUID id = player.getUniqueId();
         long today = phones.getTime().startOfDay();
         String warning = !notice.text().isEmpty() ? notice.text() : speaker.isConnected(id) ? "" : "Включите голосовой чат, чтобы слышать музыку";
-        social.query(db -> new Library(db.music().getTracks(id), db.music().countUploads(id, today)), library -> {
+        social.load(player, isWanted, db -> new Library(db.music().getTracks(id), db.music().countUploads(id, today)), library -> {
             if (player.isOnline() && isWanted.getAsBoolean()) onReady.accept(page(screen, library, notice, warning, phones.getSettings().getMusicVolume(player)));
-        });
+        }, onReady);
     }
 
     private PhonePage page(String screen, Library library, Notice notice, String warning, int volume) {
@@ -273,6 +273,7 @@ class PhoneMusic {
             return true;
         }
         String[] parts = path.split("/");
+        if (parts.length < 2) return true;
         int id = PhoneSocial.number(parts, 2);
         switch (parts[1]) {
             case "play" -> play(player, id);
@@ -538,6 +539,8 @@ class PhoneMusic {
             }
             upload.accepted = true;
             phones.getMod().showUpload(player, id, 0);
+        }, () -> {
+            if (uploads.remove(self, upload) && player.isOnline()) refuse(player, id, NOT_SAVED);
         });
     }
 
@@ -580,7 +583,8 @@ class PhoneMusic {
             }
         } catch (Mp3Converter.BadFile e) {
             problem = e.getMessage();
-        } catch (IOException | RuntimeException e) {
+        } catch (Throwable e) {
+            // An Error too: otherwise the player would wait for this file until the server restarts
             plugin.getLogger().log(Level.WARNING, "Could not convert a track", e);
             problem = "Не получилось обработать файл";
         }
@@ -603,6 +607,9 @@ class PhoneMusic {
             if (player == null) return;
             phones.getMod().showUpload(player, upload.id, -1);
             if (ADD.equals(phones.getScreen(player)) || APP.equals(phones.getScreen(player))) phones.show(player, APP, Notice.of("Трек добавлен"));
+        }, () -> {
+            Player player = plugin.getServer().getPlayer(owner);
+            if (player != null) refuse(player, upload.id, NOT_SAVED);
         });
     }
 

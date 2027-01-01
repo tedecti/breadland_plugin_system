@@ -46,11 +46,11 @@ class PhoneNotes {
     void open(Player player, String screen, PhoneSocial.Notice notice, BooleanSupplier isWanted, Consumer<PhonePage> onReady) {
         UUID self = player.getUniqueId();
         String[] path = screen.split("/");
-        social.query(db -> page(db, self, path, notice), page -> {
+        social.load(player, isWanted, db -> page(db, self, path, notice), page -> {
             if (!player.isOnline() || !isWanted.getAsBoolean()) return;
             if (page == null) phones.show(player, APP);
             else onReady.accept(page);
-        });
+        }, onReady);
     }
 
     private PhonePage page(PhoneStore db, UUID self, String[] path, PhoneSocial.Notice notice) throws SQLException {
@@ -97,17 +97,20 @@ class PhoneNotes {
         int id = PhoneSocial.number(parts, 1);
         UUID self = player.getUniqueId();
         switch (parts[0]) {
-            case "noteadd" -> social.act(player, db -> db.notes().add(self, max), added -> {
-                if (added == 0) phones.show(player, APP, PhoneSocial.Notice.of("Заметок не может быть больше " + max));
-                else phones.show(player, "note/" + added);
-            });
+            case "noteadd" -> {
+                // A second tap on the same button is not another note
+                if (phones.getCooldowns().pass(self, "noteadd", 1000)) social.act(player, db -> db.notes().add(self, max), added -> {
+                    if (added == 0) phones.show(player, APP, PhoneSocial.Notice.of("Заметок не может быть больше " + max));
+                    else phones.show(player, "note/" + added);
+                });
+            }
             case "notesave" -> {
                 if (input == null) return true;
                 String text = PhoneSocial.cleanLines(input, maxLength);
                 social.query(db -> {
                     db.notes().save(self, id, text);
                     return true;
-                }, done -> { });
+                }, done -> { }, () -> social.tellFailed(player));
             }
             case "notepin" -> social.act(player, db -> {
                 db.notes().togglePin(self, id);

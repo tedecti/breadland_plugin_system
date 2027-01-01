@@ -94,12 +94,12 @@ class PhoneUno {
         Table table = tableOf(self);
         if (screen.startsWith("unoinvite") && table != null && table.game == null) {
             PhoneSocial.Viewer viewer = social.viewer(player);
-            social.query(db -> db.getContacts(self), contacts -> {
+            social.load(player, isWanted, db -> db.getContacts(self), contacts -> {
                 if (!player.isOnline() || !isWanted.getAsBoolean()) return;
                 List<PhoneStore.Person> free = contacts.stream().filter(person -> viewer.online().containsKey(person.id()) && table.seatOf(person.id()) < 0).toList();
                 onReady.accept(PhoneSocial.people("Позвать", APP, null, free, viewer, "unoask/", free.isEmpty() ? "Никого из контактов нет в сети" : "", List.of(), "unoinvite",
                     PhoneSocial.number(screen.split("/"), 1)));
-            });
+            }, onReady);
             return;
         }
         onReady.accept(table == null ? menu(self, notice) : table.game == null ? lobby(table, notice) : table(table, self));
@@ -271,7 +271,7 @@ class PhoneUno {
             phones.show(player, APP, Notice.of("Приглашение отправлено"));
             Player friend = plugin.getServer().getPlayer(other);
             // Strangers do not disturb: the table is only seen in the app
-            if (first && friend != null && answer.known() && phones.canNotify(friend)) phones.notifyMessage(friend, self, player.getName(), "Зовёт за стол: Игры → Уно", APP);
+            if (first && friend != null && answer.known() && phones.canNotify(friend) && phones.getCooldowns().pass(self, "invite/" + other, PhoneGames.INVITE_PAUSE)) phones.notifyMessage(friend, self, player.getName(), "Зовёт за стол: Игры → Уно", APP);
         });
     }
 

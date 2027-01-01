@@ -131,7 +131,7 @@ class PhoneReports {
         Form draft = drafts.getOrDefault(self, Form.EMPTY);
         String[] path = screen.split("/");
         record Loaded(PhonePage page, Map<Long, byte[]> images) {}
-        social.query(db -> {
+        social.load(player, isWanted, db -> {
             PhonePage page = page(db, self, admin, path, draft, notice);
             Map<Long, byte[]> images = new HashMap<>();
             if (page != null) for (long image : ModScreens.images(page)) images.put(image, db.media().getImage(image));
@@ -146,7 +146,7 @@ class PhoneReports {
                 if (file != null && !phones.getMod().hasImage(player, id)) phones.getMod().sendImage(player, id, file);
             });
             onReady.accept(loaded.page());
-        });
+        }, onReady);
     }
 
     private PhonePage page(PhoneStore db, UUID self, boolean admin, String[] path, Form draft, Notice notice) throws SQLException {
@@ -192,7 +192,7 @@ class PhoneReports {
             blocks.add(Block.card("Правила раздела", "Прочитайте перед подачей", null, "report/rules", 0));
             blocks.add(Block.card("Категории обращений", "Что куда относится", null, "report/kinds", 0));
         }
-        List<Report> own = db.reports().of(self, ON_PAGE + 1, page * ON_PAGE);
+        List<Report> own = db.reports().of(self, ON_PAGE + 1, PhoneSocial.offset(page, ON_PAGE));
         blocks.add(Block.heading("Мои жалобы"));
         if (own.isEmpty()) blocks.add(Block.text("Вы ещё не подавали жалоб"));
         for (Report report : own.subList(0, Math.min(ON_PAGE, own.size()))) {
@@ -249,7 +249,7 @@ class PhoneReports {
     }
 
     private PhonePage photos(PhoneStore db, UUID self, Form draft, int page) throws SQLException {
-        List<PhoneMediaStore.Photo> all = db.media().getPhotos(self, PHOTOS_ON_PAGE + 1, page * PHOTOS_ON_PAGE);
+        List<PhoneMediaStore.Photo> all = db.media().getPhotos(self, PHOTOS_ON_PAGE + 1, PhoneSocial.offset(page, PHOTOS_ON_PAGE));
         List<Thumbnail> found = all.subList(0, Math.min(PHOTOS_ON_PAGE, all.size())).stream().map(photo -> new Thumbnail(photo.image(), "reportadd/" + photo.id())).toList();
         String here = "report/photos/";
         return new PhonePage.GridPage("Выберите фото", NEW, null, found, found.isEmpty() ? "Фотографий пока нет" : "", page > 0 ? here + (page - 1) : null,
@@ -299,7 +299,7 @@ class PhoneReports {
     private PhonePage queue(PhoneStore db, Status status, int page) throws SQLException {
         if (status == null) status = Status.PENDING;
         List<Block> blocks = new ArrayList<>();
-        List<Report> found = db.reports().with(status, ON_PAGE + 1, page * ON_PAGE);
+        List<Report> found = db.reports().with(status, ON_PAGE + 1, PhoneSocial.offset(page, ON_PAGE));
         blocks.add(Block.heading(status.title + ": " + db.reports().count(status)));
         if (found.isEmpty()) blocks.add(Block.text(status == Status.PENDING ? "Новых жалоб нет" : "Пока пусто"));
         for (Report report : found.subList(0, Math.min(ON_PAGE, found.size()))) {

@@ -170,10 +170,6 @@ public class PhoneMediaStore {
 
     // --- Printed maps ---
 
-    public void addPrint(int map, long image) throws SQLException {
-        store.update("INSERT OR REPLACE INTO prints VALUES (?, ?)", map, image);
-    }
-
     /** @return null if the map is not a printed photo */
     public int[] getPrint(int map, int size) throws SQLException {
         Long image = store.first(row -> row.getLong(1), "SELECT image FROM prints WHERE map = ?", map);
@@ -263,6 +259,11 @@ public class PhoneMediaStore {
         Photo found = photo == 0 ? null : getPhoto(author, photo);
         store.update("INSERT INTO posts (author, text, image, posted_at, category) VALUES (?, ?, ?, ?, ?)", author, text, found == null ? null : found.image(), System.currentTimeMillis(), category);
         return store.lastId();
+    }
+
+    /** Posts of the blog written since then and not deleted. Videos have limits of their own. */
+    public int countPosts(UUID author, long since) throws SQLException {
+        return store.first(row -> row.getInt(1), "SELECT COUNT(*) FROM posts WHERE author = ? AND posted_at >= ? AND clip IS NULL", author, since);
     }
 
     public boolean deletePost(UUID actor, boolean moderator, long id) throws SQLException {

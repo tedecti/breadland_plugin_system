@@ -105,7 +105,8 @@ public class GodVanishManager implements Listener {
         Player quittingPlayer = event.getPlayer();
         
         // If the player who can see the vanished player quits, remove vanish
-        for (Map.Entry<UUID, UUID> entry : vanishedPlayers.entrySet()) {
+        // A copy: removeVanish changes the map
+        for (Map.Entry<UUID, UUID> entry : Map.copyOf(vanishedPlayers).entrySet()) {
             if (entry.getValue().equals(quittingPlayer.getUniqueId())) {
                 Player vanishedPlayer = Bukkit.getPlayer(entry.getKey());
                 if (vanishedPlayer != null) {

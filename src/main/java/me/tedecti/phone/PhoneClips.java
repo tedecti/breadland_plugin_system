@@ -202,12 +202,12 @@ class PhoneClips {
         }
         UUID id = player.getUniqueId();
         long today = phones.getTime().startOfDay();
-        social.query(db -> db.clips().count(id, today), count -> {
+        social.load(player, isWanted, db -> db.clips().count(id, today), count -> {
             if (!player.isOnline() || !isWanted.getAsBoolean()) return;
             boolean full = count.all() >= maxPerPlayer;
             String note = !notice.text().isEmpty() ? notice.text() : full ? "У вас уже " + maxPerPlayer + " видео. Удалите старое, чтобы добавить новое" : "";
             onReady.accept(new PhonePage.ClipUploadPage(null, PhoneMedia.CLIPS, note, full ? 0 : Math.max(0, uploadsPerDay - count.today()), maxBytes, maxSeconds, maxHeight, MAX_TEXT));
-        });
+        }, onReady);
     }
 
     void beginUpload(Player player, int id, int size, String text) {
@@ -235,7 +235,7 @@ class PhoneClips {
             }
             upload.accepted = true;
             phones.getMod().showUpload(player, id, 0);
-        });
+        }, () -> failed(self, upload));
     }
 
     /** @return which limit does not let one more video in, null if none */
@@ -293,7 +293,14 @@ class PhoneClips {
             }
             phones.getMod().showUpload(player, upload.id, -1);
             if (NEW.equals(phones.getScreen(player))) phones.show(player, "post/" + saved.post());
-        });
+        }, () -> failed(author, upload));
+    }
+
+    /** The database does not work. */
+    private void failed(UUID author, Upload upload) {
+        if (!uploads.remove(author, upload)) return;
+        Player player = plugin.getServer().getPlayer(author);
+        if (player != null) refuse(player, upload.id, "Не получилось сохранить, попробуйте позже");
     }
 
     void cancelUpload(Player player) {
@@ -352,6 +359,6 @@ class PhoneClips {
             } catch (ClipFile.BadClip e) {
                 return e.getMessage();
             }
-        }, onDone);
+        }, onDone, () -> onDone.accept("База телефона не работает, подробности в логе сервера"));
     }
 }

@@ -49,7 +49,7 @@ public class PhoneStore {
     public record SharedPost(long id, UUID author, String authorName, String text, boolean video) {}
 
     /** WAIT: the chat is only a request yet, and there are enough messages in it. TEXT_ONLY: no pictures in a request. KEY: the text must be locked, and with the present keys. */
-    public enum Status { OK, NOT_FOUND, ALREADY, FULL, BLOCKED, BLOCKED_BY_YOU, WAIT, TEXT_ONLY, KEY }
+    public enum Status { OK, NOT_FOUND, ALREADY, FULL, BLOCKED, BLOCKED_BY_YOU, WAIT, TEXT_ONLY, KEY, TOO_MANY }
 
     /**
      * @param unread   how many unread messages each recipient has now; those who have blocked the sender are left out
@@ -181,9 +181,23 @@ public class PhoneStore {
             "ALTER TABLE messages ADD COLUMN voice INTEGER",
             "CREATE INDEX messages_voice ON messages (voice) WHERE voice IS NOT NULL",
         },
+        {
+            // Who has invited to a group, and who did not want it: they are not invited by the same player again for a while
+            "ALTER TABLE members ADD COLUMN inviter TEXT",
+            "CREATE INDEX members_inviter ON members (inviter) WHERE inviter IS NOT NULL",
+            "CREATE INDEX chats_owner ON chats (owner) WHERE owner IS NOT NULL",
+            "CREATE TABLE refusals (player TEXT NOT NULL, inviter TEXT NOT NULL, refused_at INTEGER NOT NULL, PRIMARY KEY (player, inviter)) WITHOUT ROWID",
+        },
     };
 
     private static final int KEPT_CALLS = 100;
+    /** Unanswered calls of the same player in this time are one line of the history. */
+    private static final long SAME_CALL = 10 * 60_000;
+    static final int MAX_OWN_GROUPS = 20, MAX_INVITED = 20;
+    /** How long an invitation that was turned down is not repeated. */
+    private static final long REFUSED = 7 * 24 * 3_600_000L;
+    /** Nobody looks at a larger number, and counting takes time. */
+    static final int MAX_UNREAD = 999;
     private static final String IS_UNREAD = "m.id > me.read_id AND m.sender IS NOT NULL AND m.sender <> me.player"
         + " AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.owner = me.player AND b.blocked = m.sender)";
 
@@ -280,12 +294,19 @@ public class PhoneStore {
         return connection != null;
     }
 
+    public <T> void run(Query<T> query, Consumer<T> onDone) {
+        run(query, onDone, () -> { });
+    }
+
     /**
-     * Runs a query on the database thread. onDone gets the result there; it is not called if the query fails. Whatever goes
+     * Runs a query on the database thread. onDone gets the result there, or onFail is called if the query fails. Whatever goes
      * wrong, an Error too, nothing of the query stays: the next one must not save the half of it.
      */
-    public <T> void run(Query<T> query, Consumer<T> onDone) {
-        if (!isOpen()) return;
+    public <T> void run(Query<T> query, Consumer<T> onDone, Runnable onFail) {
+        if (!isOpen()) {
+            onFail.run();
+            return;
+        }
         long asked = System.nanoTime();
         try {
             executor.execute(() -> {
@@ -302,6 +323,7 @@ public class PhoneStore {
                     } catch (SQLException rollback) {
                         logger.log(Level.SEVERE, "Could not roll it back", rollback);
                     }
+                    onFail.run();
                     return;
                 }
                 if (stats != null) stats.add(PhoneStats.QUERY, from);
@@ -521,7 +543,8 @@ public class PhoneStore {
     }
 
     public int countUnread(UUID player) throws SQLException {
-        return first(row -> row.getInt(1), "SELECT COUNT(*) FROM members me JOIN messages m ON m.chat = me.chat WHERE me.player = ? AND me.accepted = 1 AND " + IS_UNREAD, player);
+        return first(row -> row.getInt(1), "SELECT COUNT(*) FROM (SELECT 1 FROM members me JOIN messages m ON m.chat = me.chat WHERE me.player = ? AND me.accepted = 1 AND "
+            + IS_UNREAD + " LIMIT " + MAX_UNREAD + ")", player);
     }
 
     /**
@@ -603,8 +626,13 @@ public class PhoneStore {
     public record CallRecord(UUID peer, String title, long chat, CallKind kind, int seconds, long at) {}
 
     public void addCall(UUID owner, UUID peer, String title, long chat, CallKind kind, int seconds) throws SQLException {
+        long now = System.currentTimeMillis();
+        // Somebody who calls again and again must not push the rest out of the history
+        if (kind == CallKind.MISSED || kind == CallKind.UNANSWERED) {
+            update("DELETE FROM calls WHERE owner = ? AND peer IS ? AND chat = ? AND kind = ? AND called_at > ?", owner, peer, chat, kind.name(), now - SAME_CALL);
+        }
         update("INSERT INTO calls (owner, peer, title, chat, kind, seconds, called_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            owner, peer, title, chat, kind.name(), seconds, System.currentTimeMillis());
+            owner, peer, title, chat, kind.name(), seconds, now);
         update("DELETE FROM calls WHERE owner = ? AND id <= (SELECT id FROM calls WHERE owner = ? ORDER BY id DESC LIMIT 1 OFFSET ?)", owner, owner, KEPT_CALLS);
     }
 
@@ -617,7 +645,9 @@ public class PhoneStore {
 
     // --- Groups ---
 
+    /** @return null if the player has too many groups already */
     public Chat createGroup(UUID owner, String title) throws SQLException {
+        if (first(row -> row.getInt(1), "SELECT COUNT(*) FROM chats WHERE owner = ?", owner) >= MAX_OWN_GROUPS) return null;
         update("INSERT INTO chats (title, owner) VALUES (?, ?)", title, owner);
         long id = lastId();
         addMember(id, owner, 0, true);
@@ -638,7 +668,13 @@ public class PhoneStore {
         if (members.contains(person)) return Status.ALREADY;
         if (members.size() >= maxMembers) return Status.FULL;
 
-        addMember(chatId, target, first(row -> row.getLong(1), "SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat = ?", chatId), isContact(target, actor));
+        boolean known = isContact(target, actor);
+        if (!known) {
+            if (exists("SELECT 1 FROM refusals WHERE player = ? AND inviter = ? AND refused_at > ?", target, actor, System.currentTimeMillis() - REFUSED)) return Status.BLOCKED;
+            if (first(row -> row.getInt(1), "SELECT COUNT(*) FROM members WHERE inviter = ? AND accepted = 0", actor) >= MAX_INVITED) return Status.TOO_MANY;
+        } else update("DELETE FROM refusals WHERE player = ? AND inviter = ?", target, actor);
+        addMember(chatId, target, first(row -> row.getLong(1), "SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat = ?", chatId), known);
+        update("UPDATE members SET inviter = ? WHERE chat = ? AND player = ?", actor, chatId, target);
         note(chatId, "В группе: " + person.name());
         return Status.OK;
     }
@@ -649,6 +685,8 @@ public class PhoneStore {
         Person person = getPlayer(target);
         if (chat == null || !chat.group() || person == null) return Status.NOT_FOUND;
         if (!actor.equals(target) && !actor.equals(chat.owner())) return Status.NOT_FOUND;
+        if (actor.equals(target)) update("INSERT OR REPLACE INTO refusals SELECT player, inviter, ? FROM members WHERE chat = ? AND player = ? AND accepted = 0 AND inviter IS NOT NULL",
+            System.currentTimeMillis(), chatId, target);
         if (update("DELETE FROM members WHERE chat = ? AND player = ?", chatId, target) == 0) return Status.NOT_FOUND;
 
         List<Person> left = getMembers(chatId);
@@ -661,8 +699,8 @@ public class PhoneStore {
         }
         note(chatId, "Больше не в группе: " + person.name());
         if (target.equals(chat.owner())) {
-            // Whoever has been in the group longest
-            update("UPDATE chats SET owner = (SELECT player FROM members WHERE chat = ? ORDER BY since_id LIMIT 1) WHERE id = ?", chatId, chatId);
+            // Whoever has been in the group longest. Somebody who has not accepted it yet is the last choice
+            update("UPDATE chats SET owner = (SELECT player FROM members WHERE chat = ? ORDER BY accepted DESC, since_id LIMIT 1) WHERE id = ?", chatId, chatId);
         }
         return Status.OK;
     }

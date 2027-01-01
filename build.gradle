@@ -52,6 +52,7 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     testCompileOnly(supportedApis['Paper'])
     testRuntimeOnly(supportedApis['Paper'])
+    testRuntimeOnly(mp3Library) { transitive = false }
     // The server brings its own
     testRuntimeOnly 'org.xerial:sqlite-jdbc:3.50.3.0'
 }

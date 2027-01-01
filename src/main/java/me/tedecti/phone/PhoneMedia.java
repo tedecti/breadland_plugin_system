@@ -49,23 +49,23 @@ class PhoneMedia {
 
     private final PhoneManager phones;
     private final PhoneSocial social;
-    private final PhonePrinter printer;
     private final PhoneFeed clips = new PhoneFeed(PhoneFeed.CLIPS);
     private final List<PhoneFeed> parts = List.of(new PhoneFeed(PhoneFeed.POSTS), new PhoneFeed(PhoneFeed.TRADE), new PhoneFeed(PhoneFeed.WORK));
     private int maxPhotos;
     private int maxPostLength;
     private int maxCommentLength;
+    private int postsPerDay;
 
-    PhoneMedia(PhoneManager phones, PhoneSocial social, PhonePrinter printer) {
+    PhoneMedia(PhoneManager phones, PhoneSocial social) {
         this.phones = phones;
         this.social = social;
-        this.printer = printer;
     }
 
     void load(FileConfiguration config) {
         maxPhotos = Math.max(1, config.getInt("camera.max-photos"));
         maxPostLength = Math.clamp(config.getInt("blog.max-post-length"), 1, 1000);
         maxCommentLength = Math.clamp(config.getInt("blog.max-comment-length"), 1, 500);
+        postsPerDay = Math.max(1, config.getInt("blog.posts-per-day"));
     }
 
     /** Where to go from a screen whose photo or post is not there any more; null if it is not a screen of this class. */
@@ -79,8 +79,12 @@ class PhoneMedia {
     }
 
     void forget(UUID player) {
-        parts.forEach(feed -> feed.forget(player));
-        clips.forget(player);
+        // The feeds belong to the thread of the database
+        social.query(db -> {
+            parts.forEach(feed -> feed.forget(player));
+            clips.forget(player);
+            return true;
+        }, done -> { });
     }
 
     // --- Screens ---
@@ -154,7 +158,7 @@ class PhoneMedia {
     private static PhonePage grid(PhoneStore db, Viewer viewer, String title, String back, String plus, String action, String actionEnd, String self, int page, String note)
         throws SQLException {
         int size = PHOTOS_ON_PAGE;
-        List<Photo> photos = db.media().getPhotos(viewer.id(), size + 1, page * size);
+        List<Photo> photos = db.media().getPhotos(viewer.id(), size + 1, PhoneSocial.offset(page, size));
         List<Thumbnail> thumbnails = new ArrayList<>();
         for (Photo photo : photos.subList(0, Math.min(size, photos.size()))) {
             thumbnails.add(new Thumbnail(photo.image(), action + photo.id() + actionEnd));
@@ -168,7 +172,7 @@ class PhoneMedia {
         if (photo == null) return null;
         Long newer = db.media().getNeighbour(viewer.id(), id, true), older = db.media().getNeighbour(viewer.id(), id, false);
         List<Button> buttons = List.of(new Button("В чат", "share/" + id, false), new Button("В блог", "newpost/" + id, false),
-            new Button("Печать", "print/" + id, false), new Button("Удалить", "deleting/" + id, true));
+            new Button("Удалить", "deleting/" + id, true));
         return new PhotoPage(phones.getTime().longTime(photo.at()), PHOTOS, photo.image(), notice.text(), buttons,
             newer == null ? null : "photo/" + newer, older == null ? null : "photo/" + older);
     }
@@ -324,10 +328,6 @@ class PhoneMedia {
                     case FULL -> "В галерее нет места";
                     default -> "";
                 })));
-            case "print" -> social.act(player, db -> {
-                Photo photo = db.media().getPhoto(self, id);
-                return photo == null ? null : new PhonePrinter.Job(photo.image(), PhonePrinter.toMapColors(db.media().getPixels(photo.image(), PhonePrinter.SIZE)));
-            }, job -> phones.show(player, "photo/" + id, Notice.of(job == null ? "" : printer.print(player, job))));
             case "sendpost" -> social.sendPost(player, id, second, null);
             case "sendpostto" -> PhoneSocial.withPerson(path, 2, other -> social.sendPost(player, id, 0, other));
             case "publish" -> publish(player, id, part(path, 2), input);
@@ -377,12 +377,17 @@ class PhoneMedia {
             return;
         }
         UUID self = player.getUniqueId();
+        long today = phones.getTime().startOfDay();
         social.act(player, db -> {
             if (photo != 0 && db.media().getPhoto(self, photo) == null) return 0L;
+            if (db.media().countPosts(self, today) >= postsPerDay) return -1L;
             long post = db.media().addPost(self, text, photo, part);
             feedOf(part).putFirst(self, post);
             return post;
-        }, post -> phones.show(player, post == 0 ? PHOTOS : "post/" + post));
+        }, post -> {
+            if (post < 0) phones.show(player, screen, new Notice("Сегодня больше нельзя, приходите завтра", text));
+            else phones.show(player, post == 0 ? PHOTOS : "post/" + post);
+        });
     }
 
     private void comment(Player player, int post, String input) {

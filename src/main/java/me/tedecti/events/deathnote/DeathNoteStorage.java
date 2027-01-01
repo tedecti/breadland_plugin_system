@@ -2,10 +2,13 @@ package me.tedecti.events.deathnote;
 
 import me.tedecti.BreadlandPlugin;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -39,7 +42,20 @@ public class DeathNoteStorage {
         faces.clear();
         if (!file.exists()) return;
 
-        YamlConfiguration data = YamlConfiguration.loadConfiguration(file);
+        YamlConfiguration data = new YamlConfiguration();
+        try {
+            data.load(file);
+        } catch (IOException | InvalidConfigurationException e) {
+            // The next save would write over it, so what is left stays beside
+            File broken = new File(file.getParentFile(), file.getName() + ".broken");
+            plugin.getLogger().severe("Could not read deathnote-data.yml, it is kept as " + broken.getName() + ": " + e.getMessage());
+            try {
+                Files.copy(file.toPath(), broken.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException copy) {
+                plugin.getLogger().severe("Could not copy it: " + copy.getMessage());
+            }
+            return;
+        }
 
         ConfigurationSection notesSection = data.getConfigurationSection("notes");
         if (notesSection != null) {
@@ -50,6 +66,7 @@ public class DeathNoteStorage {
                 if (bookId == null || owner == null) continue;
 
                 NoteRecord note = new NoteRecord(bookId, owner, section.getBoolean("active", true), section.getLong("cooldown-until"));
+                note.setLost(section.getBoolean("lost"));
                 for (Map<?, ?> raw : section.getMapList("entries")) {
                     DeathEntry entry = readEntry(bookId, raw);
                     if (entry != null) note.getEntries().add(entry);
@@ -104,6 +121,7 @@ public class DeathNoteStorage {
             data.set(path + ".owner", note.getOwner().toString());
             data.set(path + ".active", note.isActive());
             data.set(path + ".cooldown-until", note.getCooldownUntil());
+            if (note.isLost()) data.set(path + ".lost", true);
 
             List<Map<String, Object>> entries = new ArrayList<>();
             for (DeathEntry entry : note.getEntries()) {
@@ -131,7 +149,10 @@ public class DeathNoteStorage {
 
         try {
             file.getParentFile().mkdirs();
-            data.save(file);
+            // Beside the old one first: a crash in the middle must not leave half a file
+            File fresh = new File(file.getParentFile(), file.getName() + ".new");
+            data.save(fresh);
+            Files.move(fresh.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
             dirty = false;
         } catch (IOException e) {
             plugin.getLogger().severe("Could not save deathnote-data.yml: " + e.getMessage());
