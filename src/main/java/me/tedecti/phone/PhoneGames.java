@@ -228,7 +228,7 @@ class PhoneGames {
     }
 
     private void invite(Player player, UUID other) {
-        if (!social.passCooldown(player)) return;
+        if (social.isTooSoon(player)) return;
         UUID self = player.getUniqueId();
         String name = player.getName();
         boolean white = ThreadLocalRandom.current().nextBoolean();

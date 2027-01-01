@@ -57,6 +57,10 @@ class PhoneModLink implements PluginMessageListener {
 
         void types(Player player, int what, long chat);
 
+        void chestLink(Player player, boolean link, ModProtocol.ChestPlace place);
+
+        void chestsWant(Player player, java.util.List<ModProtocol.ChestPlace> places);
+
         /** @return whether others may see what is on the phone of this player now */
         boolean isShown(Player player);
     }
@@ -208,6 +212,10 @@ class PhoneModLink implements PluginMessageListener {
         if (isReady(player)) send(player, ModProtocol.CONTROL, ModProtocol.typing(chat, who, name, what));
     }
 
+    void sendChests(Player player, byte[] chests) {
+        if (isReady(player)) send(player, ModProtocol.CONTROL, chests);
+    }
+
     // --- Music ---
 
     void showMusic(Player player, long track, boolean playing, int millis, int seconds, String title) {
@@ -315,6 +323,8 @@ class PhoneModLink implements PluginMessageListener {
                 case ModProtocol.UploadBegin upload -> taps.upload(player, upload);
                 case ModProtocol.UploadCancel cancel -> taps.uploadCancel(player);
                 case ModProtocol.Types types -> taps.types(player, types.what(), types.chat());
+                case ModProtocol.ChestLink link -> taps.chestLink(player, link.link(), link.place());
+                case ModProtocol.ChestsWant want -> taps.chestsWant(player, want.places());
                 case ModProtocol.ChatKey own -> taps.chatKey(player, own.key(), own.replace());
                 case null, default -> { }
             }

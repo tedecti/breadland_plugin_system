@@ -58,6 +58,7 @@ public class PhoneManager implements PhoneModLink.Taps {
     private final PhoneNotes notes;
     private final PhoneGames games;
     private final PhoneSounds sounds;
+    private final PhoneChests chests;
     private final Map<UUID, Integer> unread = new HashMap<>();
     private final BukkitTask secondTask;
     private final BukkitTask callTask;
@@ -81,6 +82,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         this.notes = new PhoneNotes(this, social);
         this.games = new PhoneGames(plugin, this, social);
         this.sounds = new PhoneSounds(plugin);
+        this.chests = new PhoneChests(plugin);
         this.mod = new PhoneModLink(plugin, calls, this, stats);
         load();
         this.callTask = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
@@ -209,6 +211,7 @@ public class PhoneManager implements PhoneModLink.Taps {
         clips.forget(player.getUniqueId());
         voices.forget(player.getUniqueId());
         games.onQuit(player);
+        chests.onQuit(player.getUniqueId());
         mod.onQuit(player);
         sessions.remove(player.getUniqueId());
         unlocked.remove(player.getUniqueId());
@@ -503,6 +506,20 @@ public class PhoneManager implements PhoneModLink.Taps {
     @Override
     public void types(Player player, int what, long chat) {
         social.types(player, what, chat);
+    }
+
+    @Override
+    public void chestLink(Player player, boolean link, ModProtocol.ChestPlace place) {
+        if (!item.isHolding(player)) return;
+        if (!link) chests.unlink(player, place);
+        else mod.sendChests(player, chests.link(player, place));
+    }
+
+    @Override
+    public void chestsWant(Player player, java.util.List<ModProtocol.ChestPlace> places) {
+        if (!item.isHolding(player)) return;
+        byte[] answer = chests.read(player, places);
+        if (answer != null) mod.sendChests(player, answer);
     }
 
     /** What an administrator has put in the folder for imports. */

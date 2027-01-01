@@ -390,7 +390,7 @@ class PhoneReports {
             phones.show(player, NEW, Notice.of(problem));
             return;
         }
-        if (!social.passCooldown(player)) return;
+        if (social.isTooSoon(player)) return;
         UUID self = player.getUniqueId();
         String name = player.getName();
         long now = System.currentTimeMillis(), today = phones.getTime().startOfDay();

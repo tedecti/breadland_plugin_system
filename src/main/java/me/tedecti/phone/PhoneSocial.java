@@ -306,7 +306,7 @@ public class PhoneSocial {
             .map(entry -> new Person(entry.getKey(), entry.getValue()))
             .sorted((a, b) -> a.name().compareToIgnoreCase(b.name()))
             .toList();
-        return people("В сети", CONTACTS, null, found, viewer, "contact/", found.isEmpty() ? "Новых игроков нет" : "", List.of(), "online", page);
+        return people("В сети", CONTACTS, null, found, viewer, "contact/", found.isEmpty() ? "Все, кто в сети, уже в контактах" : "", List.of(), "online", page);
     }
 
     private PhonePage contact(PhoneStore db, Viewer viewer, UUID id, Notice notice) throws SQLException {
@@ -623,7 +623,7 @@ public class PhoneSocial {
     }
 
     void sendPhoto(Player player, int photoId, int chatId) {
-        if (!passCooldown(player)) return;
+        if (isTooSoon(player)) return;
         UUID self = player.getUniqueId();
         String name = player.getName();
         query(db -> {
@@ -675,7 +675,7 @@ public class PhoneSocial {
 
     /** Sends a post of the blog or a video. @param other a player without a chat yet, null to send to the chat */
     void sendPost(Player player, long postId, long chatId, UUID other) {
-        if (!passCooldown(player)) return;
+        if (isTooSoon(player)) return;
         UUID self = player.getUniqueId();
         String name = player.getName();
         record Answer(Sent sent, long chat, boolean video) {}
@@ -692,6 +692,13 @@ public class PhoneSocial {
             if (status == Status.OK) phones.show(player, "chat/" + answer.chat());
             else phones.show(player, "sharepost/" + postId, Notice.of(status == Status.WAIT ? WAIT : "Не доставлено"));
         });
+    }
+
+    /** The same as {@link #passCooldown}, but the player is told: a photo that is silently not sent looks like a broken button. */
+    boolean isTooSoon(Player player) {
+        if (passCooldown(player)) return false;
+        phones.getMod().notify(player, null, 3, "Не отправлено", "Не так быстро, нажмите ещё раз", null);
+        return true;
     }
 
     /** Messages, posts and comments share one limit. @return false if it is too soon */

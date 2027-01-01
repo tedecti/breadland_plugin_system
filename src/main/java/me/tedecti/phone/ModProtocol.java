@@ -4,6 +4,7 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -12,7 +13,7 @@ import java.util.UUID;
  * byte with its length and UTF-8.
  */
 final class ModProtocol {
-    static final int VERSION = 13;
+    static final int VERSION = 14;
     static final String CONTROL = "breadland:phone";
     static final String VIDEO = "breadland:video";
     static final int MAX_JPEG = 30_000;
@@ -20,8 +21,8 @@ final class ModProtocol {
     static final int SCREEN_WIDTH = 240, SCREEN_HEIGHT = 432;
 
     static final byte SCREEN = 0x04;
-    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, CLIP = 0x0A, WATCH = 0x0B, VOICE = 0x0C, TYPING = 0x0D, FRAME = 0x10, ACK = 0x11, SCREEN_PICTURE = 0x12, SCREEN_ACK = 0x13;
-    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26, CLIP_WANT = 0x27, CHAT_KEY = 0x28, LOOK = 0x29, VOICE_WANT = 0x2A, TYPES = 0x2B;
+    private static final byte HELLO = 0x01, CALL = 0x02, CALL_END = 0x03, SCREEN_OFF = 0x05, IMAGE = 0x06, MUSIC = 0x07, UPLOAD = 0x08, NOTIFY = 0x09, CLIP = 0x0A, WATCH = 0x0B, VOICE = 0x0C, TYPING = 0x0D, CHESTS = 0x0E, CHEST_ANSWER = 0x0F, FRAME = 0x10, ACK = 0x11, SCREEN_PICTURE = 0x12, SCREEN_ACK = 0x13;
+    private static final byte OPEN = 0x20, CLICK = 0x21, CLOSE = 0x22, PHOTO = 0x23, UPLOAD_BEGIN = 0x24, UPLOAD_PART = 0x25, UPLOAD_CANCEL = 0x26, CLIP_WANT = 0x27, CHAT_KEY = 0x28, LOOK = 0x29, VOICE_WANT = 0x2A, TYPES = 0x2B, CHEST_LINK = 0x2C, CHESTS_WANT = 0x2D;
 
     /** From the mod. */
     sealed interface Message {}
@@ -73,6 +74,22 @@ final class ModProtocol {
 
     /** The open key of the player for chats, see PhoneSecrets. @param replace in place of the one there is; otherwise only if there is none */
     record ChatKey(boolean replace, byte[] key) implements Message {}
+
+    /** @param world the key of the world, the same as the id of the dimension in the mod */
+    record ChestPlace(String world, int x, int y, int z) {}
+
+    /** The player wants to see what is in this chest from now on, or does not any more. */
+    record ChestLink(boolean link, ChestPlace place) implements Message {}
+
+    record ChestsWant(List<ChestPlace> places) implements Message {}
+
+    /** The mod asks for no more of them at once. */
+    static final int MOST_CHESTS = 32;
+    static final int CHEST_FAR = 0, CHEST_SEEN = 1, CHEST_NOT_LINKED = 2;
+    static final int LINK_DONE = 0, LINK_NOT_CHEST = 1, LINK_TOO_FAR = 2, LINK_LOCKED = 3;
+
+    /** @param state one of CHEST_. @param items how many of each, by the key of the item */
+    record Chest(ChestPlace place, int state, Map<String, Integer> items) {}
 
     /** @param camera the order of {@link PhoneCalls.Camera}, the same in the mod */
     record Peer(UUID id, String name, boolean streams, boolean muted, int camera) {}
@@ -163,6 +180,36 @@ final class ModProtocol {
             .put((byte) what).put((byte) text.length).put(text).array();
     }
 
+    static byte[] chests(List<Chest> chests) {
+        int size = 2;
+        for (Chest chest : chests) {
+            size += 16 + text(chest.place.world).length;
+            for (String item : chest.items.keySet()) size += 5 + text(item).length;
+        }
+        ByteBuffer out = ByteBuffer.allocate(size).put(CHESTS).put((byte) chests.size());
+        for (Chest chest : chests) {
+            put(out, chest.place);
+            out.put((byte) chest.state).putShort((short) chest.items.size());
+            chest.items.forEach((item, count) -> {
+                put(out, item);
+                out.putInt(count);
+            });
+        }
+        return out.array();
+    }
+
+    /** @param result one of LINK_ */
+    static byte[] chestAnswer(int result, ChestPlace place) {
+        ByteBuffer out = ByteBuffer.allocate(15 + text(place.world).length).put(CHEST_ANSWER).put((byte) result);
+        put(out, place);
+        return out.array();
+    }
+
+    private static void put(ByteBuffer out, ChestPlace place) {
+        put(out, place.world);
+        out.putInt(place.x).putInt(place.y).putInt(place.z);
+    }
+
     static byte[] frame(Frame frame, UUID sender) {
         return ByteBuffer.allocate(33 + frame.jpeg.length).put(FRAME).putInt(frame.call).putLong(sender.getMostSignificantBits())
             .putLong(sender.getLeastSignificantBits()).putInt(frame.number).putLong(frame.capturedAt).put(frame.jpeg).array();
@@ -248,6 +295,14 @@ final class ModProtocol {
                     int what = in.get();
                     yield what < TYPES_NOTHING || what > TYPES_VOICE ? null : new Types(what, in.getLong());
                 }
+                case CHEST_LINK -> new ChestLink(in.get() != 0, place(in));
+                case CHESTS_WANT -> {
+                    int count = in.get() & 0xFF;
+                    if (count > MOST_CHESTS) yield null;
+                    List<ChestPlace> places = new java.util.ArrayList<>();
+                    for (int i = 0; i < count; i++) places.add(place(in));
+                    yield new ChestsWant(List.copyOf(places));
+                }
                 case CHAT_KEY -> {
                     boolean replace = in.get() != 0;
                     if (in.remaining() != PhoneSecrets.KEY) yield null;
@@ -260,6 +315,12 @@ final class ModProtocol {
         } catch (BufferUnderflowException e) {
             return null;
         }
+    }
+
+    private static ChestPlace place(ByteBuffer in) {
+        byte[] world = new byte[in.get() & 0xFF];
+        in.get(world);
+        return new ChestPlace(new String(world, StandardCharsets.UTF_8), in.getInt(), in.getInt(), in.getInt());
     }
 
     private static String longText(ByteBuffer in) {

@@ -39,4 +39,19 @@ class ModProtocolTest {
         assertEquals(card, HexFormat.of().formatHex(ModProtocol.notify(new UUID(1, 2), 5, "Bob", "hi", null)));
         assertEquals(card + "0006" + "636861742f37", HexFormat.of().formatHex(ModProtocol.notify(new UUID(1, 2), 5, "Bob", "hi", "chat/7")));
     }
+
+    /** The same bytes are in the tests of the mod. */
+    @Test
+    void chests() {
+        HexFormat hex = HexFormat.of();
+        ModProtocol.ChestPlace place = new ModProtocol.ChestPlace("a:b", 1, -2, 3);
+        String at = "03613a62" + "00000001" + "fffffffe" + "00000003";
+        assertEquals(new ModProtocol.ChestLink(true, place), ModProtocol.read(hex.parseHex("2c01" + at)));
+        assertEquals(new ModProtocol.ChestsWant(java.util.List.of(place, place)), ModProtocol.read(hex.parseHex("2d02" + at + at)));
+        assertEquals(null, ModProtocol.read(hex.parseHex("2d02" + at)));
+        assertEquals(null, ModProtocol.read(hex.parseHex("2d21" + at.repeat(33))));
+        assertEquals("0e02" + at + "01" + "0001" + "036d3a73" + "00000046" + at + "00" + "0000", hex.formatHex(ModProtocol.chests(java.util.List.of(
+            new ModProtocol.Chest(place, 1, java.util.Map.of("m:s", 70)), new ModProtocol.Chest(place, 0, java.util.Map.of())))));
+        assertEquals("0f02" + at, hex.formatHex(ModProtocol.chestAnswer(2, place)));
+    }
 }
